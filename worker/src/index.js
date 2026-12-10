@@ -484,7 +484,7 @@ async function createMerchantWallet(request, env) {
         await env.DB.prepare("UPDATE merchant_wallets SET is_default=0 WHERE merchant_id=?").bind(context.merchant.merchant_id).run();
       }
       await env.DB.prepare(
-        "UPDATE merchant_wallets SET label=?,memo=?,status='pending',verified_at=NULL,is_default=CASE WHEN ?=0 THEN 1 ELSE is_default END WHERE id=? AND merchant_id=?"
+        "UPDATE merchant_wallets SET label=?,memo=?,status='pending',verified_at=NULL,is_default=CASE WHEN ?=0 THEN 1 ELSE 0 END WHERE id=? AND merchant_id=?"
       ).bind(label,memo,Number(activeCount?.n || 0),walletId,context.merchant.merchant_id).run();
     } else {
       await env.DB.prepare(
