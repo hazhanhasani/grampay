@@ -4,6 +4,18 @@ import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } fro
 import { getGramMarketQuote, bitpinCredentialStatus, testBitpinPrivateConnection } from "./bitpin.js";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
+export function isValidTelegramBotToken(value) {
+  return /^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(String(value || ""));
+}
+
+export function classifyTonRpcFailure(code) {
+  if (code === "ton_rpc_not_configured") return "not_configured";
+  if (code === "ton_rpc_auth_failed") return "authentication_failed";
+  if (code === "ton_rpc_rate_limited") return "rate_limited";
+  if (code === "ton_rpc_network_forbidden") return "network_forbidden";
+  return "unreachable";
+}
+
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 24 * 60 * 60;
@@ -77,7 +89,7 @@ async function adminSaveIntegrationConfig(request,env){
   if(!Object.prototype.hasOwnProperty.call(values,field))continue;
   const value=String(values[field]??"").trim();if(!value)continue;
   if(value.length>4096)return json({ok:false,error:"secret_value_too_long",field},400);
-  if(field==="TELEGRAM_BOT_TOKEN"&&!/^\\d{5,}:[A-Za-z0-9_-]{20,}$/.test(value))return json({ok:false,error:"invalid_telegram_bot_token"},400);
+  if(field==="TELEGRAM_BOT_TOKEN"&&!isValidTelegramBotToken(value))return json({ok:false,error:"invalid_telegram_bot_token"},400);
   if(field==="BLUPAL_API_KEY"&&!(value.startsWith("blu_live_")||value.startsWith("blu_test_")))return json({ok:false,error:"invalid_blupal_api_key"},400);
   next[field]=value;updatedFields.push(field);
  }
@@ -1059,8 +1071,8 @@ async function adminTestIntegration(request, env) {
       });
     } catch (error) {
       const code = String(error?.message || "ton_rpc_unavailable").slice(0, 100);
-      const status = code === "ton_rpc_not_configured" ? "not_configured" : code === "ton_rpc_auth_failed" ? "authentication_failed" : "unreachable";
-      const httpStatus = status === "not_configured" ? 409 : status === "authentication_failed" ? 401 : 502;
+      const status = classifyTonRpcFailure(code);
+      const httpStatus = status === "not_configured" ? 409 : status === "authentication_failed" ? 401 : status === "rate_limited" ? 429 : status === "network_forbidden" ? 403 : 502;
       return json({ ok: false, provider, status, error: code, wallet_address_status: walletAddressStatus }, httpStatus);
     }
   }

@@ -40,6 +40,25 @@ async function getJson(url) {
   return unwrap(payload);
 }
 
+async function findReachableBitpinApiBase(env) {
+  let lastNetworkError = null;
+  for (const base of baseUrlCandidates(env)) {
+    try {
+      const payload = await getJson(base + "/api/v1/mkt/markets/");
+      const markets = Array.isArray(payload) ? payload : Array.isArray(payload?.results) ? payload.results : null;
+      if (!markets) throw new Error("bitpin_market_invalid_response");
+      return base;
+    } catch (error) {
+      if (String(error?.message || "") === "bitpin_network_unavailable") {
+        lastNetworkError = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastNetworkError || new Error("bitpin_network_unavailable");
+}
+
 function validLevel(level) {
   if (!Array.isArray(level) || level.length < 2) return false;
   const price = String(level[0] ?? "");
@@ -125,8 +144,9 @@ export async function testBitpinPrivateConnection(env, apiBaseOverride = null) {
   const secretKey = String(env.BITPIN_SECRET_KEY || "").trim();
   if (!apiKey || !secretKey) throw new Error("bitpin_credentials_missing");
 
-  const effectiveEnv = apiBaseOverride ? Object.assign(Object.create(env), { BITPIN_API_BASE: apiBaseOverride }) : env;
-  const base = baseUrl(effectiveEnv);
+  const base = apiBaseOverride
+    ? baseUrl(Object.assign(Object.create(env), { BITPIN_API_BASE: apiBaseOverride }))
+    : await findReachableBitpinApiBase(env);
   const tokens = await privateJson(base + "/api/v1/usr/authenticate/", {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },

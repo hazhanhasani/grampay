@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection, tonCenterMasterchainUrl } from "../src/ton-rpc.js";
+import { classifyTonRpcFailure, isValidTelegramBotToken } from "../src/index.js";
+
+assert.equal(isValidTelegramBotToken("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), true);
+assert.equal(isValidTelegramBotToken("1234:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), false);
+assert.equal(isValidTelegramBotToken("not-a-telegram-token"), false);
+assert.equal(classifyTonRpcFailure("ton_rpc_not_configured"), "not_configured");
+assert.equal(classifyTonRpcFailure("ton_rpc_auth_failed"), "authentication_failed");
+assert.equal(classifyTonRpcFailure("ton_rpc_rate_limited"), "rate_limited");
+assert.equal(classifyTonRpcFailure("ton_rpc_network_forbidden"), "network_forbidden");
+assert.equal(classifyTonRpcFailure("unexpected_error"), "unreachable");
 
 assert.equal(DEFAULT_TON_RPC_URL, "https://toncenter.com/api/v2");
 assert.equal(tonCenterMasterchainUrl(""), "https://toncenter.com/api/v2/getMasterchainInfo");
@@ -44,6 +54,16 @@ try {
     status: 401, headers: { "content-type": "application/json" }
   });
   await assert.rejects(() => testTonRpcConnection({ TON_RPC_URL: "https://toncenter.com/api/v2", TON_RPC_API_KEY: "bad" }), /ton_rpc_auth_failed/);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error: "Forbidden" }), {
+    status: 403, headers: { "content-type": "application/json" }
+  });
+  await assert.rejects(() => testTonRpcConnection({}), /ton_rpc_network_forbidden/);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error: "Rate limited" }), {
+    status: 429, headers: { "content-type": "application/json" }
+  });
+  await assert.rejects(() => testTonRpcConnection({}), /ton_rpc_rate_limited/);
 
   globalThis.fetch = async (url, init) => {
     request = { url: String(url), init };
