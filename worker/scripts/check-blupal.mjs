@@ -97,7 +97,10 @@ try {
       assert.equal(error instanceof BlupalApiError, true);
       assert.equal(error.providerInvoiceId, "123456");
       assert.equal(error.responseCardNumber, "6219861012345678");
+      assert.equal(error.responseAmountIrr, 1000000);
       assert.equal(error.responseFinalAmountIrr, null);
+      assert.equal(error.responseStatus, "PENDING");
+      assert.equal(error.responseMode, "live");
       assert.match(error.code, /final_amount_suffix_out_of_range/);
       throw error;
     }
