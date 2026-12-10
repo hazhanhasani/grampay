@@ -37,6 +37,7 @@ try {
   assert.equal(created.final_amount_irr, 1000456);
   assert.equal(created.mode, "live");
   assert.equal(created.card_number, "6219861012345678");
+  assert.equal("payment_link" in created, false);
 
   globalThis.fetch = async (url, init) => {
     lastRequest = { url: String(url), init };
@@ -54,9 +55,20 @@ try {
 
   globalThis.fetch = async () => new Response(JSON.stringify({
     success: true, invoice_id: 123456, amount: 1000000, final_amount: 1000456,
-    status: "PENDING", payment_link: "https://evil.example/payment/abc", mode: "live"
+    status: "PENDING", payment_link: "https://evil.example/payment/abc",
+    card_number: "6219861012345678", mode: "live"
   }), { status: 200, headers: { "content-type": "application/json" } });
-  await assert.rejects(() => createBlupalInvoice(liveEnv, 1000000), /blupal_invalid_invoice_create_response/);
+  const directPayment = await createBlupalInvoice(liveEnv, 1000000);
+  assert.equal(directPayment.card_number, "6219861012345678");
+  assert.equal("payment_link" in directPayment, false);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: true, invoice_id: 123456, amount: 1000000, final_amount: 1000456,
+    status: "PENDING", payment_link: "https://blupal.top/payment/abc",
+    card_number: null, mode: "live"
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  const missingCard = await createBlupalInvoice(liveEnv, 1000000);
+  assert.equal(missingCard.card_number, null);
 
   globalThis.fetch = async () => new Response(JSON.stringify({
     success: true, invoice_id: 123456, amount: 1000000, final_amount: 1002000,
