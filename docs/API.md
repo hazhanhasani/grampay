@@ -28,6 +28,8 @@ All admin routes require an authenticated session whose role is `admin`.
 | GET | `/api/v1/admin/bank-transactions` | Bank transaction feed |
 | GET | `/api/v1/admin/settlements` | Settlement batch directory |
 | GET | `/api/v1/admin/audit-logs` | Audit event feed |
+| GET | `/api/v1/admin/telegram/webhook` | Read bot identity, webhook and menu-button status |
+| POST | `/api/v1/admin/telegram/webhook` | Verify `@grammpayrbot`, register the secure webhook, and configure the Mini App menu button and bot commands |
 
 List endpoints return up to 100 latest records. They are read-only in this bootstrap release.
 
@@ -48,4 +50,6 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields, and re
 - Live exchange orders and GRAM withdrawals are not enabled.
 - No endpoint can move customer funds in this bootstrap release.
 - Telegram login remains unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
+- Telegram webhook setup is available only to an authenticated admin and requires `TELEGRAM_WEBHOOK_SECRET` as a Worker secret.
+- The admin setup endpoint verifies that the configured bot token belongs to `@grammpayrbot` before calling Telegram's `setWebhook`, `setChatMenuButton`, and `setMyCommands` methods.
 - Admin access requires the numeric Telegram user ID to be configured in the Worker secret `ADMIN_TELEGRAM_IDS`.
