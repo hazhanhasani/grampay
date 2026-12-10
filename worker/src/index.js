@@ -42,7 +42,14 @@ async function writeStoredIntegrationConfig(env,config){
 }
 async function withRuntimeIntegrationConfig(env){
  const runtimeEnv=Object.create(env);
- Object.assign(runtimeEnv,await readStoredIntegrationConfig(env));
+ const config=await readStoredIntegrationConfig(env);
+ let removedLegacyBitpinCredentials=false;
+ for(const field of ["BITPIN_API_KEY","BITPIN_SECRET_KEY","BITPIN_LIVE_TRADING_ENABLED"]){
+  if(Object.prototype.hasOwnProperty.call(config,field)){delete config[field];removedLegacyBitpinCredentials=true;}
+  runtimeEnv[field]="";
+ }
+ if(removedLegacyBitpinCredentials)await writeStoredIntegrationConfig(env,config);
+ Object.assign(runtimeEnv,config);
  return runtimeEnv;
 }
 function integrationConfigSnapshot(env){
