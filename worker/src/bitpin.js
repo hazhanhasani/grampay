@@ -34,7 +34,11 @@ async function getJson(url) {
       signal: AbortSignal.timeout(8000)
     });
   } catch (error) {
-    throw new Error("bitpin_network_unavailable:" + classifyFetchFailure(error));
+    const reason = classifyFetchFailure(error);
+    let host = "unknown";
+    try { host = new URL(url).hostname; } catch {}
+    console.warn("GRAM_PAY_BITPIN_FETCH_FAILURE", host, reason);
+    throw new Error("bitpin_network_unavailable:" + reason + ":" + host);
   }
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error("bitpin_http_" + response.status);
@@ -130,7 +134,11 @@ async function privateJson(url, options = {}) {
       signal: AbortSignal.timeout(8000)
     });
   } catch (error) {
-    throw new Error("bitpin_network_unavailable:" + classifyFetchFailure(error));
+    const reason = classifyFetchFailure(error);
+    let host = "unknown";
+    try { host = new URL(url).hostname; } catch {}
+    console.warn("GRAM_PAY_BITPIN_PRIVATE_FETCH_FAILURE", host, reason);
+    throw new Error("bitpin_network_unavailable:" + reason + ":" + host);
   }
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
