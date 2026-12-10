@@ -29,6 +29,23 @@ try {
     }), { status: 200, headers: { "content-type": "application/json" } });
   };
   const created = await createBlupalInvoice(liveEnv, 1000000);
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: true,
+    data: {
+      invoice_id: "123457",
+      amount: "1000000",
+      final_amount: "1000999",
+      status: "pending",
+      card_number: "62198610-1234-5678",
+      mode: "LIVE"
+    }
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  const wrapped = await createBlupalInvoice(liveEnv, 1000000);
+  assert.equal(wrapped.invoice_id, "123457");
+  assert.equal(wrapped.status, "PENDING");
+  assert.equal(wrapped.mode, "live");
+  assert.equal(wrapped.card_number, "6219861012345678");
+
   assert.equal(lastRequest.url, "https://blupal.top/api/v1/invoices/create");
   assert.equal(lastRequest.init.method, "POST");
   assert.equal(lastRequest.init.headers["X-API-Key"], liveEnv.BLUPAL_API_KEY);
