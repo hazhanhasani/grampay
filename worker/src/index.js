@@ -91,6 +91,169 @@ async function adminOnly(request, env) {
   if (user.role !== "admin") return { response: json({ ok: false, error: "forbidden" }, 403) };
   return { user };
 }
+
+function normalizeTelegramHandle(value, required = false) {
+  const raw = String(value || "").trim();
+  if (!raw) {
+    if (required) throw new Error("support_username_required");
+    return null;
+  }
+  const link = raw.match(/^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/([A-Za-z0-9_]{5,32})\/?$/i);
+  const handle = (link ? link[1] : raw.replace(/^@/, "")).trim();
+  if (!/^[A-Za-z0-9_]{5,32}$/.test(handle)) throw new Error("invalid_telegram_username");
+  return "@" + handle;
+}
+function validateMerchantApplication(body) {
+  const storeName = String(body?.store_name || "").trim();
+  if (storeName.length < 2 || storeName.length > 100) throw new Error("invalid_store_name");
+  const supportUsername = normalizeTelegramHandle(body?.support_username, true);
+  const botUsername = normalizeTelegramHandle(body?.bot_username, false);
+  const channelUsername = normalizeTelegramHandle(body?.channel_username, false);
+  let websiteUrl = String(body?.website_url || "").trim();
+  if (websiteUrl) {
+    if (websiteUrl.length > 200) throw new Error("invalid_website_url");
+    let parsed;
+    try { parsed = new URL(websiteUrl); } catch { throw new Error("invalid_website_url"); }
+    if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname.includes(".")) throw new Error("invalid_website_url");
+    websiteUrl = parsed.toString();
+  } else {
+    websiteUrl = null;
+  }
+  const referralCode = String(body?.referral_code || "").trim();
+  if (referralCode.length > 40 || (referralCode && !/^[A-Za-z0-9_-]+$/.test(referralCode))) throw new Error("invalid_referral_code");
+  const dailyRevenueBand = String(body?.daily_revenue_band || "");
+  if (!["1_2m", "2_5m", "5_20m", "20_50m", "50_100m"].includes(dailyRevenueBand)) throw new Error("invalid_daily_revenue_band");
+  return {
+    store_name: storeName,
+    bot_username: botUsername,
+    website_url: websiteUrl,
+    channel_username: channelUsername,
+    support_username: supportUsername,
+    referral_code: referralCode || null,
+    daily_revenue_band: dailyRevenueBand
+  };
+}
+async function merchantApplicationStatus(request, env) {
+  const user = await getSessionUser(request, env);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+  if (user.role === "admin") return json({ ok: true, approved: true, role: "admin", application: null });
+  if (user.role === "merchant") {
+    const membership = await env.DB.prepare(
+      "SELECT m.id,m.status FROM merchant_memberships mm JOIN merchants m ON m.id=mm.merchant_id " +
+      "WHERE mm.user_id=? AND mm.status='active' AND m.status='active' LIMIT 1"
+    ).bind(user.id).first();
+    if (membership) return json({ ok: true, approved: true, role: "merchant", merchant_id: membership.id, application: null });
+  }
+  const application = await env.DB.prepare(
+    "SELECT id,store_name,bot_username,website_url,channel_username,support_username,referral_code,daily_revenue_band,status,admin_note,created_at,updated_at " +
+    "FROM merchant_applications WHERE user_id=? LIMIT 1"
+  ).bind(user.id).first();
+  return json({ ok: true, approved: false, role: user.role, application: application || null });
+}
+async function submitMerchantApplication(request, env) {
+  const user = await getSessionUser(request, env);
+  if (!user) return json({ ok: false, error: "unauthorized" }, 401);
+  if (user.role === "admin" || user.role === "merchant") return json({ ok: false, error: "account_already_approved" }, 409);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  let values;
+  try { values = validateMerchantApplication(body); }
+  catch (error) { return json({ ok: false, error: String(error?.message || "invalid_application_data") }, 400); }
+  const existing = await env.DB.prepare("SELECT id,status FROM merchant_applications WHERE user_id=? LIMIT 1").bind(user.id).first();
+  if (existing?.status === "pending") return json({ ok: false, error: "application_already_pending" }, 409);
+  if (existing?.status === "approved") return json({ ok: false, error: "application_already_approved" }, 409);
+  const now = new Date().toISOString();
+  if (existing) {
+    await env.DB.prepare(
+      "UPDATE merchant_applications SET store_name=?,bot_username=?,website_url=?,channel_username=?,support_username=?,referral_code=?,daily_revenue_band=?," +
+      "status='pending',merchant_id=NULL,admin_note=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=? WHERE id=? AND user_id=? AND status='rejected'"
+    ).bind(values.store_name,values.bot_username,values.website_url,values.channel_username,values.support_username,values.referral_code,values.daily_revenue_band,now,existing.id,user.id).run();
+  } else {
+    await env.DB.prepare(
+      "INSERT INTO merchant_applications(id,user_id,store_name,bot_username,website_url,channel_username,support_username,referral_code,daily_revenue_band,status,created_at,updated_at) " +
+      "VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)"
+    ).bind(crypto.randomUUID(),user.id,values.store_name,values.bot_username,values.website_url,values.channel_username,values.support_username,values.referral_code,values.daily_revenue_band,now,now).run();
+  }
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(),user.id,"merchant_application_submitted","merchant_application",existing?.id || null,JSON.stringify({daily_revenue_band:values.daily_revenue_band})).run();
+  const application = await env.DB.prepare(
+    "SELECT id,store_name,status,created_at FROM merchant_applications WHERE user_id=? LIMIT 1"
+  ).bind(user.id).first();
+  return json({ ok: true, application });
+}
+async function adminMerchantApplications(request, env) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  const status = new URL(request.url).searchParams.get("status");
+  const allowed = ["pending", "approved", "rejected"];
+  const result = status && allowed.includes(status)
+    ? await env.DB.prepare(
+        "SELECT a.id,a.user_id,a.store_name,a.bot_username,a.website_url,a.channel_username,a.support_username,a.referral_code,a.daily_revenue_band,a.status,a.admin_note,a.created_at," +
+        "u.telegram_id,u.username AS applicant_username,u.first_name AS applicant_first_name,u.last_name AS applicant_last_name,u.language_code " +
+        "FROM merchant_applications a JOIN app_users u ON u.id=a.user_id WHERE a.status=? ORDER BY a.created_at DESC LIMIT 100"
+      ).bind(status).all()
+    : await env.DB.prepare(
+        "SELECT a.id,a.user_id,a.store_name,a.bot_username,a.website_url,a.channel_username,a.support_username,a.referral_code,a.daily_revenue_band,a.status,a.admin_note,a.created_at," +
+        "u.telegram_id,u.username AS applicant_username,u.first_name AS applicant_first_name,u.last_name AS applicant_last_name,u.language_code " +
+        "FROM merchant_applications a JOIN app_users u ON u.id=a.user_id ORDER BY CASE a.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END,a.created_at DESC LIMIT 100"
+      ).all();
+  return json({ ok: true, applications: result.results || [] });
+}
+async function adminReviewMerchantApplication(request, env, applicationId, action) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  let body = {};
+  try { body = await request.json(); } catch {}
+  const note = String(body.note || "").trim().slice(0, 1000);
+  const application = await env.DB.prepare(
+    "SELECT a.*,u.telegram_id,u.language_code FROM merchant_applications a JOIN app_users u ON u.id=a.user_id WHERE a.id=? LIMIT 1"
+  ).bind(applicationId).first();
+  if (!application) return json({ ok: false, error: "application_not_found" }, 404);
+  if (application.status !== "pending") return json({ ok: false, error: "application_already_reviewed", status: application.status }, 409);
+  const now = new Date().toISOString();
+  let merchantId = null;
+  if (action === "approve") {
+    merchantId = crypto.randomUUID();
+    const slug = "merchant-" + merchantId.replace(/-/g, "").slice(0, 16);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO merchants(id,slug,display_name,legal_name,status,created_at,updated_at) VALUES(?,?,?,?,'active',?,?)")
+        .bind(merchantId,slug,application.store_name,application.store_name,now,now),
+      env.DB.prepare("INSERT INTO merchant_memberships(merchant_id,user_id,member_role,status,created_at) VALUES(?,?,'owner','active',?)")
+        .bind(merchantId,application.user_id,now),
+      env.DB.prepare("UPDATE merchant_applications SET status='approved',merchant_id=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status='pending'")
+        .bind(merchantId,note || null,auth.user.id,now,now,applicationId),
+      env.DB.prepare("UPDATE app_users SET role='merchant',updated_at=? WHERE id=?")
+        .bind(now,application.user_id),
+      env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),auth.user.id,"merchant_application_approved","merchant_application",applicationId,JSON.stringify({merchant_id:merchantId,store_name:application.store_name}))
+    ]);
+  } else {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE merchant_applications SET status='rejected',admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status='pending'")
+        .bind(note || "درخواست پذیرندگی تأیید نشد.",auth.user.id,now,now,applicationId),
+      env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),auth.user.id,"merchant_application_rejected","merchant_application",applicationId,JSON.stringify({reason:note || null}))
+    ]);
+  }
+  try {
+    const isEnglish = String(application.language_code || "").toLowerCase().startsWith("en");
+    const appUrl = new URL("/", request.url).toString();
+    const text = action === "approve"
+      ? (isEnglish ? "Your GRAM PAY merchant application has been approved. Open the Mini App to continue." : "درخواست پذیرندگی شما در GRAM PAY تأیید شد. برای ورود به پنل، مینی‌اپ را باز کنید.")
+      : (isEnglish ? "Your GRAM PAY merchant application was not approved. Reason: " + (note || "Please contact support.") : "درخواست پذیرندگی شما تأیید نشد. دلیل: " + (note || "برای راهنمایی با پشتیبانی تماس بگیرید."));
+    await telegramApi(env,"sendMessage",{
+      chat_id:application.telegram_id,
+      text,
+      ...(action === "approve" ? {reply_markup:{inline_keyboard:[[{text:isEnglish?"Open GRAM PAY":"ورود به GRAM PAY",web_app:{url:appUrl}}]]}} : {}),
+      disable_web_page_preview:true
+    });
+  } catch (error) {
+    console.error("GRAM PAY merchant review notification failed",String(error?.message || "unknown"));
+  }
+  return json({ ok: true, status: action === "approve" ? "approved" : "rejected", merchant_id: merchantId });
+}
+
 async function telegramLogin(request, env) {
   if (!env.TELEGRAM_BOT_TOKEN) return json({ ok: false, error: "telegram_auth_not_configured" }, 503);
   const body = await request.json();
@@ -346,6 +509,12 @@ async function route(request, env) {
       return json({ ok: false, error: status === 401 ? "telegram_auth_failed" : "invalid_request" }, status);
     }
   }
+  if (method === "GET" && path === "/api/v1/merchant/application") {
+    return await merchantApplicationStatus(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/merchant/application") {
+    return await submitMerchantApplication(request, env);
+  }
   if (method === "GET" && path === "/api/v1/me") {
     const user = await getSessionUser(request, env);
     return user ? json({ ok: true, user: safeUser(user) }) : json({ ok: false, error: "unauthorized" }, 401);
@@ -369,6 +538,13 @@ async function route(request, env) {
       "FROM merchants ORDER BY created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, merchants: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/admin/merchant-applications") {
+    return await adminMerchantApplications(request, env);
+  }
+  const merchantReviewMatch = path.match(/^\/api\/v1\/admin\/merchant-applications\/([a-f0-9-]+)\/(approve|reject)$/i);
+  if (method === "POST" && merchantReviewMatch) {
+    return await adminReviewMerchantApplication(request, env, merchantReviewMatch[1], merchantReviewMatch[2].toLowerCase());
   }
   if (method === "GET" && path === "/api/v1/admin/invoices") {
     const auth = await adminOnly(request, env);
