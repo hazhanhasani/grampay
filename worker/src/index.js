@@ -1369,9 +1369,12 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
     return { status: next, paid: false, verified: true };
   }
   if (providerStatus.status !== "PAID" || providerStatus.mode !== "live" || !exactAmounts || !providerStatus.transaction_id) {
+    const previousError = String(invoice.payment_provider_error || "");
+    const errorCode = previousError.startsWith("blupal_invalid_invoice_create_response")
+      ? previousError : "blupal_payment_verification_mismatch";
     await env.DB.prepare(
-      "UPDATE invoices SET status='under_review',blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error='blupal_payment_verification_mismatch',updated_at=? WHERE id=?"
-    ).bind(providerStatus.status || "UNKNOWN",now,payloadHash,now,invoice.id).run();
+      "UPDATE invoices SET status='under_review',blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error=?,updated_at=? WHERE id=?"
+    ).bind(providerStatus.status || "UNKNOWN",now,payloadHash,errorCode,now,invoice.id).run();
     return { status: "under_review", paid: providerStatus.status === "PAID", verified: false };
   }
   const existingTransaction = await env.DB.prepare(
