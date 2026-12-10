@@ -15,6 +15,18 @@ All routes return JSON unless the route serves the Mini App. The platform is cur
 | GET | `/api/v1/me` | Bearer session | Current authenticated user |
 | POST | `/api/v1/webhooks/telegram` | Telegram webhook secret | Store Telegram updates idempotently |
 
+## Merchant onboarding routes
+
+| Method | Path | Access | Purpose |
+|---|---|---|---|
+| GET | `/api/v1/merchant/application` | Bearer session | Read the current user's application and approval status |
+| POST | `/api/v1/merchant/application` | Bearer session | Submit or resubmit a merchant application |
+| GET | `/api/v1/admin/merchant-applications` | Admin session | List applications for review |
+| POST | `/api/v1/admin/merchant-applications/{id}/approve` | Admin session | Approve an application, create an active merchant and owner membership, and notify the applicant |
+| POST | `/api/v1/admin/merchant-applications/{id}/reject` | Admin session | Reject an application with an optional review note and notify the applicant |
+
+A newly authenticated Telegram account is not granted merchant access automatically. It must submit a merchant application and remain in a restricted pending state until an administrator approves it. Rejected applicants may edit and resubmit their application. Existing administrators and merchants with an active merchant membership bypass the application gate.
+
 ## Central admin routes
 
 All admin routes require an authenticated session whose role is `admin`.
