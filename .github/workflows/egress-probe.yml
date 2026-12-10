@@ -13,6 +13,7 @@ jobs:
       - name: Probe temporary read-only Cloudflare Worker
         run: |
           set -eu
-          curl --silent --show-error --fail-with-body --max-time 25 \
-            https://gram-pay-egress-probe.hazhanhasani4268.workers.dev/ \
+          curl --silent --show-error --fail-with-body --max-time 25 -D /tmp/egress-headers.txt \
+            'https://gram-pay-egress-probe.hazhanhasani4268.workers.dev/?check=targeted' \
             | python3 -m json.tool
+          cat /tmp/egress-headers.txt
