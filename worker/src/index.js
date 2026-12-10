@@ -1252,13 +1252,39 @@ async function createMerchantInvoice(request, env) {
   } catch (error) {
     const unknown = error instanceof BlupalApiError ? error.outcomeUnknown : true;
     const errorCode = String(error?.code || error?.message || "blupal_create_failed").slice(0, 100);
+    const providerInvoiceId = error instanceof BlupalApiError && /^\d{1,20}$/.test(String(error.providerInvoiceId || ""))
+      ? String(error.providerInvoiceId) : null;
+    const providerAmount = error instanceof BlupalApiError && Number.isSafeInteger(error.responseAmountIrr)
+      ? error.responseAmountIrr : amountIrr;
+    const providerFinalAmount = error instanceof BlupalApiError &&
+      Number.isSafeInteger(error.responseFinalAmountIrr) &&
+      error.responseFinalAmountIrr >= amountIrr &&
+      error.responseFinalAmountIrr <= amountIrr + 999
+        ? error.responseFinalAmountIrr : null;
+    const providerStatus = error instanceof BlupalApiError ? error.responseStatus : null;
+    const providerMode = error instanceof BlupalApiError ? error.responseMode : null;
+    const failedAt = new Date().toISOString();
     await env.DB.batch([
-      env.DB.prepare("UPDATE invoices SET status=?,blupal_status=?,payment_provider_error=?,updated_at=? WHERE id=? AND status='created'")
-        .bind(unknown ? "under_review" : "failed",unknown ? "UNKNOWN" : "REJECTED",errorCode,new Date().toISOString(),invoiceId),
+      env.DB.prepare(
+        "UPDATE invoices SET status=?,blupal_invoice_id=?,blupal_amount_irr=?,blupal_final_amount_irr=?,blupal_mode=?,blupal_status=?,payment_provider_error=?,blupal_last_checked_at=?,updated_at=? WHERE id=? AND status='created'"
+      ).bind(
+        unknown ? "under_review" : "failed",
+        unknown ? providerInvoiceId : null,
+        unknown ? providerAmount : null,
+        unknown ? providerFinalAmount : null,
+        unknown ? providerMode : null,
+        unknown ? (providerStatus || "UNKNOWN") : "REJECTED",
+        errorCode,failedAt,failedAt,invoiceId
+      ),
       env.DB.prepare("UPDATE price_quotes SET status=? WHERE id=? AND status='reserved'")
         .bind(unknown ? "reserved" : "released",quoteId)
     ]);
-    return json({ ok: false, error: unknown ? "payment_create_outcome_unknown_manual_review" : "payment_invoice_create_failed", invoice_id: invoiceId }, 502);
+    return json({
+      ok: false,
+      error: unknown ? "payment_create_outcome_unknown_manual_review" : "payment_invoice_create_failed",
+      invoice_id: invoiceId,
+      provider_invoice_linked: Boolean(unknown && providerInvoiceId)
+    }, 502);
   }
   const createdAt = new Date().toISOString();
   const directPaymentReady = Boolean(providerInvoice.card_number);
@@ -1286,18 +1312,31 @@ async function createMerchantInvoice(request, env) {
 async function reconcileBlupalInvoice(env, invoice, providerStatus) {
   const now = new Date().toISOString();
   const payloadHash = await sha256(JSON.stringify(providerStatus));
-  const exactAmounts = Number(providerStatus.amount_irr) === Number(invoice.blupal_amount_irr) &&
-    Number(providerStatus.final_amount_irr) === Number(invoice.blupal_final_amount_irr);
-  if (providerStatus.status === "PENDING") {
-    await env.DB.prepare("UPDATE invoices SET blupal_status='PENDING',blupal_last_checked_at=?,updated_at=? WHERE id=?")
-      .bind(now,now,invoice.id).run();
-    return { status: invoice.status, paid: false };
+  const providerAmount = Number(providerStatus.amount_irr);
+  const providerFinalAmount = Number(providerStatus.final_amount_irr);
+  const expectedAmount = Number(invoice.blupal_amount_irr);
+  const providerFinalAmountValid = Number.isSafeInteger(providerFinalAmount) &&
+    providerFinalAmount >= expectedAmount &&
+    providerFinalAmount <= expectedAmount + 999;
+  const exactAmounts = Number.isSafeInteger(providerAmount) &&
+    providerAmount === expectedAmount &&
+    providerFinalAmountValid &&
+    (invoice.blupal_final_amount_irr == null || providerFinalAmount === Number(invoice.blupal_final_amount_irr));
+
+  if (providerStatus.status === "PENDING" && providerStatus.mode === "live" && exactAmounts) {
+    await env.DB.prepare(
+      "UPDATE invoices SET blupal_status='PENDING',blupal_final_amount_irr=COALESCE(blupal_final_amount_irr,?),blupal_last_checked_at=?,updated_at=? WHERE id=?"
+    ).bind(providerFinalAmount,now,now,invoice.id).run();
+    return { status: invoice.status, paid: false, verified: false };
   }
-  if (providerStatus.status === "EXPIRED" || providerStatus.status === "CANCELED") {
+  if ((providerStatus.status === "EXPIRED" || providerStatus.status === "CANCELED") &&
+      providerStatus.mode === "live" && exactAmounts) {
     const next = providerStatus.status === "EXPIRED" ? "expired" : "cancelled";
     await env.DB.batch([
-      env.DB.prepare("UPDATE invoices SET status=?,blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,updated_at=? WHERE id=? AND status IN ('created','waiting_for_bank')")
-        .bind(next,providerStatus.status,now,payloadHash,now,invoice.id),
+      env.DB.prepare(
+        "UPDATE invoices SET status=?,blupal_status=?,blupal_final_amount_irr=COALESCE(blupal_final_amount_irr,?),blupal_last_checked_at=?,blupal_payload_hash=?,updated_at=? " +
+        "WHERE id=? AND (status IN ('created','waiting_for_bank') OR (status='under_review' AND paid_at IS NULL AND blupal_transaction_id IS NULL))"
+      ).bind(next,providerStatus.status,providerFinalAmount,now,payloadHash,now,invoice.id),
       env.DB.prepare("UPDATE price_quotes SET status='released' WHERE id=? AND status='reserved'").bind(invoice.price_quote_id)
     ]);
     if (next === "expired") {
@@ -1308,11 +1347,12 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
         status: next
       });
     }
-    return { status: next, paid: false };
+    return { status: next, paid: false, verified: true };
   }
   if (providerStatus.status !== "PAID" || providerStatus.mode !== "live" || !exactAmounts || !providerStatus.transaction_id) {
-    await env.DB.prepare("UPDATE invoices SET status='under_review',blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error='blupal_payment_verification_mismatch',updated_at=? WHERE id=?")
-      .bind(providerStatus.status || "UNKNOWN",now,payloadHash,now,invoice.id).run();
+    await env.DB.prepare(
+      "UPDATE invoices SET status='under_review',blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error='blupal_payment_verification_mismatch',updated_at=? WHERE id=?"
+    ).bind(providerStatus.status || "UNKNOWN",now,payloadHash,now,invoice.id).run();
     return { status: "under_review", paid: providerStatus.status === "PAID", verified: false };
   }
   const existingTransaction = await env.DB.prepare(
@@ -1332,8 +1372,8 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
   const occurredAt = now;
   const statements = [
     env.DB.prepare(
-      "UPDATE invoices SET status=?,blupal_status='PAID',blupal_transaction_id=?,blupal_confirmed_at=?,paid_at=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error=?,updated_at=? WHERE id=? AND status IN ('created','waiting_for_bank','under_review')"
-    ).bind(nextStatus,providerStatus.transaction_id,now,now,now,payloadHash,quoteValid ? null : "payment_received_after_quote_expiry",now,invoice.id),
+      "UPDATE invoices SET status=?,blupal_status='PAID',blupal_transaction_id=?,blupal_confirmed_at=?,paid_at=?,blupal_final_amount_irr=COALESCE(blupal_final_amount_irr,?),blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error=?,updated_at=? WHERE id=? AND status IN ('created','waiting_for_bank','under_review')"
+    ).bind(nextStatus,providerStatus.transaction_id,now,now,providerFinalAmount,now,payloadHash,quoteValid ? null : "payment_received_after_quote_expiry",now,invoice.id),
     env.DB.prepare(
       "INSERT OR IGNORE INTO bank_transactions(id,provider,provider_transaction_id,amount_toman,direction,status,occurred_at,payer_reference,matched_invoice_id,raw_payload_hash,matched_at) " +
       "VALUES(?,'blupal',?,?,'credit',?,?,NULL,?,?,?)"
@@ -1374,15 +1414,17 @@ async function processPendingBluPalInvoices(env) {
   const now = new Date();
   const cutoff = new Date(now.getTime() - 55000).toISOString();
   const candidates = await env.DB.prepare(
-    "SELECT * FROM invoices WHERE payment_provider='blupal' AND status='waiting_for_bank' " +
-    "AND blupal_invoice_id IS NOT NULL AND created_at>=? " +
+    "SELECT * FROM invoices WHERE payment_provider='blupal' " +
+    "AND status IN ('waiting_for_bank','under_review') AND blupal_invoice_id IS NOT NULL AND created_at>=? " +
+    "AND (status='waiting_for_bank' OR (status='under_review' AND paid_at IS NULL AND blupal_transaction_id IS NULL)) " +
     "AND (blupal_last_checked_at IS NULL OR blupal_last_checked_at<=?) " +
     "ORDER BY COALESCE(blupal_last_checked_at,'') ASC,created_at ASC LIMIT 20"
   ).bind(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString(), cutoff).all();
   for (const invoice of candidates.results || []) {
     const checkedAt = new Date().toISOString();
     const claim = await env.DB.prepare(
-      "UPDATE invoices SET blupal_last_checked_at=? WHERE id=? AND status='waiting_for_bank' " +
+      "UPDATE invoices SET blupal_last_checked_at=? WHERE id=? " +
+      "AND (status='waiting_for_bank' OR (status='under_review' AND paid_at IS NULL AND blupal_transaction_id IS NULL)) " +
       "AND (blupal_last_checked_at IS NULL OR blupal_last_checked_at<=?)"
     ).bind(checkedAt, invoice.id, cutoff).run();
     if (claim.meta && claim.meta.changes === 0) continue;
