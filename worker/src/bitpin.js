@@ -1,3 +1,4 @@
+import { classifyFetchFailure } from "./integration-helpers.js";
 const DEFAULT_BASE = "https://api.bitpin.org";
 const ALLOWED_HOSTS = new Set(["api.bitpin.org", "api.bitpin.ir", "api.bitpin.market"]);
 
@@ -32,8 +33,8 @@ async function getJson(url) {
       redirect: "error",
       signal: AbortSignal.timeout(8000)
     });
-  } catch {
-    throw new Error("bitpin_network_unavailable");
+  } catch (error) {
+    throw new Error("bitpin_network_unavailable:" + classifyFetchFailure(error));
   }
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error("bitpin_http_" + response.status);
@@ -49,7 +50,7 @@ async function findReachableBitpinApiBase(env) {
       if (!markets) throw new Error("bitpin_market_invalid_response");
       return base;
     } catch (error) {
-      if (String(error?.message || "") === "bitpin_network_unavailable") {
+      if (String(error?.message || "").startsWith("bitpin_network_unavailable")) {
         lastNetworkError = error;
         continue;
       }
@@ -102,7 +103,7 @@ export async function getGramMarketQuote(env) {
         observed_at: new Date().toISOString()
       };
     } catch (error) {
-      if (String(error?.message || "") === "bitpin_network_unavailable") {
+      if (String(error?.message || "").startsWith("bitpin_network_unavailable")) {
         lastNetworkError = error;
         continue;
       }
