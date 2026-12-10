@@ -12,17 +12,17 @@ The Worker supports Telegram authentication, merchant onboarding, admin review, 
 
 ## Configure Worker secrets and variables
 
-### Required secrets
-- `TELEGRAM_BOT_TOKEN` — Telegram bot token.
+### Required environment secrets
 - `TELEGRAM_WEBHOOK_SECRET` — secret header value for Telegram webhook validation.
 - `ADMIN_TELEGRAM_IDS` — comma-separated numeric Telegram IDs authorized as admins.
 - `APP_CONFIG_ENCRYPTION_KEY` — dedicated high-entropy secret used to encrypt integration and webhook secrets at rest.
-- `BLUPAL_API_KEY` — BluPal Live API key. Keep it server-side; never expose it to the Mini App.
+
+`TELEGRAM_BOT_TOKEN` and `BLUPAL_API_KEY` can be stored encrypted from the admin Integrations page; environment-secret values are also supported as a fallback. Never expose either credential to the Mini App.
 
 ### BluPal collection settings
 - `BLUPAL_LIVE_PAYMENTS_ENABLED` — explicit boolean switch for live invoice creation. Enable only after the Live key is verified against an existing Live invoice, the callback is registered, the Bitpin public quote works and the manual GRAM settlement process is ready for a controlled low-value test.
 - Callback/Webhook URL: `https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/webhooks/blupal`. This is a server-to-server notification endpoint, not a customer redirect.
-- `BLUPAL_TEST_INVOICE_ID` — optional existing Live invoice ID for a read-only API status check. The connection test never creates an invoice.
+- `BLUPAL_TEST_INVOICE_ID` — existing Live invoice ID for a read-only API status check. It is required unless GRAM PAY already has a provider-linked local invoice. The connection test never creates an invoice. A successful Live status lookup unlocks new invoice creation; changing the API key or reference ID locks it again until reverified.
 
 ### Bitpin market-data settings
 - `BITPIN_API_BASE` — optional; one of `https://api.bitpin.org`, `https://api.bitpin.ir` or `https://api.bitpin.market`.
@@ -54,7 +54,7 @@ The bot menu exposes `/start`, `/help`, `/status`, `/invoice`, `/wallet`, and `/
 
 ## D1 migrations
 
-The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order, including `0005_api_keys_and_webhook_delivery.sql`, before deploying code that uses the new columns.
+The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order, including `0005_api_keys_and_webhook_delivery.sql` and `0006_manual_gram_payouts.sql`, before deploying code that uses the new columns.
 
 ## Wallet and payment boundaries
 
