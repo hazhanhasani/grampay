@@ -1,4 +1,6 @@
 import { APP_HTML } from "./ui.js";
+import { CHECKOUT_HTML } from "./checkout.js";
+import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } from "./ton-address.js";
 import { getGramMarketQuote, bitpinCredentialStatus } from "./bitpin.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 const SERVICE = "gram-pay-api";
@@ -428,6 +430,147 @@ function ceilDiv(numerator, denominator) {
   if (denominator <= 0n) throw new Error("invalid_divisor");
   return (numerator + denominator - 1n) / denominator;
 }
+function safeWalletView(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    address: row.address,
+    label: row.label,
+    memo: row.memo,
+    is_default: Boolean(row.is_default),
+    status: row.status,
+    verified_at: row.verified_at,
+    created_at: row.created_at
+  };
+}
+async function merchantWalletList(request, env) {
+  const context = await merchantContext(request, env);
+  if (context.response) return context.response;
+  const result = await env.DB.prepare(
+    "SELECT id,address,label,memo,is_default,status,verified_at,created_at FROM merchant_wallets " +
+    "WHERE merchant_id=? AND asset_symbol='GRAM' AND network_code='TON' ORDER BY is_default DESC,created_at DESC"
+  ).bind(context.merchant.merchant_id).all();
+  return json({ ok: true, wallets: (result.results || []).map(safeWalletView) });
+}
+async function createMerchantWallet(request, env) {
+  const context = await merchantContext(request, env);
+  if (context.response) return context.response;
+  if (!["owner", "admin"].includes(context.merchant.member_role)) {
+    return json({ ok: false, error: "wallet_manage_permission_required" }, 403);
+  }
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  let address, memo, label;
+  try {
+    address = normalizeTonWalletAddress(body?.address);
+    memo = normalizeTonMemo(body?.memo);
+    label = normalizeWalletLabel(body?.label);
+  } catch (error) {
+    return json({ ok: false, error: String(error?.message || "invalid_wallet_data") }, 400);
+  }
+  const existing = await env.DB.prepare(
+    "SELECT id,address,label,memo,is_default,status,verified_at,created_at FROM merchant_wallets " +
+    "WHERE merchant_id=? AND network_code='TON' AND address=? LIMIT 1"
+  ).bind(context.merchant.merchant_id,address).first();
+  let walletId;
+  let duplicate = false;
+  if (existing) {
+    walletId = existing.id;
+    duplicate = true;
+    if (existing.status === "disabled") {
+      await env.DB.prepare(
+        "UPDATE merchant_wallets SET label=?,memo=?,status='pending',verified_at=NULL WHERE id=? AND merchant_id=?"
+      ).bind(label,memo,walletId,context.merchant.merchant_id).run();
+    } else {
+      await env.DB.prepare(
+        "UPDATE merchant_wallets SET label=?,memo=? WHERE id=? AND merchant_id=?"
+      ).bind(label,memo,walletId,context.merchant.merchant_id).run();
+    }
+  } else {
+    const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM merchant_wallets WHERE merchant_id=? AND status!='disabled'")
+      .bind(context.merchant.merchant_id).first();
+    if (Number(count?.n || 0) >= 10) return json({ ok: false, error: "wallet_limit_reached" }, 409);
+    walletId = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO merchant_wallets(id,merchant_id,asset_symbol,network_code,address,label,memo,is_default,status) " +
+      "VALUES(?,?,'GRAM','TON',?,?,?,?,'pending')"
+    ).bind(walletId,context.merchant.merchant_id,address,label,memo,Number(count?.n || 0) === 0 ? 1 : 0).run();
+  }
+  const wallet = await env.DB.prepare(
+    "SELECT id,address,label,memo,is_default,status,verified_at,created_at FROM merchant_wallets WHERE id=? LIMIT 1"
+  ).bind(walletId).first();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(),context.user.id,"merchant_wallet_"+(existing?.status === "disabled" ? "resubmitted" : duplicate ? "updated" : "registered"),"merchant_wallet",walletId,
+    JSON.stringify({merchant_id:context.merchant.merchant_id,address_hash:await sha256(address),memo_present:Boolean(memo)})).run();
+  return json({ ok: true, duplicate, wallet: safeWalletView(wallet) }, existing ? 200 : 201);
+}
+async function publicInvoiceDetails(env, token) {
+  const invoice = await env.DB.prepare(
+    "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.quote_expires_at," +
+    "i.blupal_card_number,i.blupal_final_amount_irr,i.created_at,m.display_name AS merchant_name " +
+    "FROM invoices i JOIN merchants m ON m.id=i.merchant_id WHERE i.public_token=? AND i.payment_provider='blupal' LIMIT 1"
+  ).bind(token).first();
+  if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
+  const now = Date.now();
+  const quoteExpired = invoice.quote_expires_at && Date.parse(invoice.quote_expires_at) <= now;
+  let status = "unavailable";
+  if (invoice.status === "waiting_for_bank") status = quoteExpired ? "expired" : "pending";
+  else if (["bank_confirmed","asset_acquired","credited","batched","payout_pending","completed"].includes(invoice.status)) status = "paid";
+  else if (invoice.status === "under_review") status = "review";
+  else if (invoice.status === "expired") status = "expired";
+  else if (invoice.status === "cancelled") status = "cancelled";
+  const paymentAvailable = status === "pending" && Boolean(invoice.blupal_card_number) &&
+    Number.isSafeInteger(Number(invoice.blupal_final_amount_irr));
+  if (status === "pending" && !paymentAvailable) status = "review";
+  return json({
+    ok: true,
+    invoice: {
+      merchant_name: invoice.merchant_name,
+      external_id: invoice.external_id,
+      amount_toman: invoice.amount_toman,
+      asset_symbol: invoice.asset_symbol,
+      network_code: invoice.network_code,
+      gram_amount_nano: invoice.gram_amount_nano,
+      status,
+      payment_available: paymentAvailable,
+      card_number: paymentAvailable ? invoice.blupal_card_number : null,
+      final_amount_irr: paymentAvailable ? invoice.blupal_final_amount_irr : null,
+      created_at: invoice.created_at
+    }
+  }, 200, { "cache-control": "no-store" });
+}
+async function adminWalletList(request, env) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  const result = await env.DB.prepare(
+    "SELECT w.id,w.address,w.label,w.memo,w.is_default,w.status,w.verified_at,w.created_at,m.display_name AS merchant_name " +
+    "FROM merchant_wallets w JOIN merchants m ON m.id=w.merchant_id " +
+    "ORDER BY CASE w.status WHEN 'pending' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END,w.created_at DESC LIMIT 200"
+  ).all();
+  return json({ ok: true, wallets: result.results || [] });
+}
+async function adminReviewWallet(request, env, walletId, action) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  const wallet = await env.DB.prepare("SELECT id,status FROM merchant_wallets WHERE id=? LIMIT 1").bind(walletId).first();
+  if (!wallet) return json({ ok: false, error: "wallet_not_found" }, 404);
+  if (action === "verify" && wallet.status !== "pending") return json({ ok: false, error: "wallet_not_pending" }, 409);
+  const now = new Date().toISOString();
+  if (action === "verify") {
+    await env.DB.prepare("UPDATE merchant_wallets SET status='verified',verified_at=? WHERE id=? AND status='pending'").bind(now,walletId).run();
+  } else {
+    await env.DB.prepare("UPDATE merchant_wallets SET status='disabled',verified_at=NULL WHERE id=?").bind(walletId).run();
+  }
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(),auth.user.id,"merchant_wallet_"+(action === "verify" ? "verified" : "disabled"),"merchant_wallet",walletId,"{}").run();
+  const updated = await env.DB.prepare(
+    "SELECT id,address,label,memo,is_default,status,verified_at,created_at FROM merchant_wallets WHERE id=? LIMIT 1"
+  ).bind(walletId).first();
+  return json({ ok: true, wallet: safeWalletView(updated) });
+}
+
 function safeInvoiceView(row) {
   if (!row) return null;
   return {
@@ -441,9 +584,7 @@ function safeInvoiceView(row) {
     status: row.status,
     expires_at: row.expires_at,
     quote_expires_at: row.quote_expires_at,
-    payment_provider: row.payment_provider,
-    blupal_invoice_id: row.blupal_invoice_id,
-    payment_link: row.blupal_payment_link,
+    checkout_token: row.public_token,
     card_number: row.blupal_card_number,
     blupal_amount_irr: row.blupal_amount_irr,
     blupal_final_amount_irr: row.blupal_final_amount_irr,
@@ -470,7 +611,7 @@ async function merchantInvoiceList(request, env) {
   if (context.response) return context.response;
   const result = await env.DB.prepare(
     "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
-    "blupal_invoice_id,blupal_payment_link,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
+    "public_token,blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
     "FROM invoices WHERE merchant_id=? ORDER BY created_at DESC LIMIT 100"
   ).bind(context.merchant.merchant_id).all();
   const readiness = integrationReadiness(env);
@@ -501,7 +642,7 @@ async function createMerchantInvoice(request, env) {
   }
   const existing = await env.DB.prepare(
     "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
-    "blupal_invoice_id,blupal_payment_link,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at,payment_provider_error " +
+    "public_token,blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at,payment_provider_error " +
     "FROM invoices WHERE merchant_id=? AND idempotency_key=? LIMIT 1"
   ).bind(context.merchant.merchant_id, idempotencyKey).first();
   if (existing) {
@@ -547,6 +688,7 @@ async function createMerchantInvoice(request, env) {
   const quoteExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
   const quoteId = crypto.randomUUID();
   const invoiceId = crypto.randomUUID();
+  const publicToken = crypto.randomUUID().replace(/-/g,"");
   const amountIrr = amountToman * 10;
   await env.DB.batch([
     env.DB.prepare(
@@ -554,9 +696,9 @@ async function createMerchantInvoice(request, env) {
       "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,'reserved')"
     ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
     env.DB.prepare(
-      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,created_at,updated_at) " +
-      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?)"
-    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,quotedAt,quotedAt)
+      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,created_at,updated_at) " +
+      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?)"
+    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,quotedAt,quotedAt)
   ]);
   let providerInvoice;
   try {
@@ -573,18 +715,19 @@ async function createMerchantInvoice(request, env) {
     return json({ ok: false, error: unknown ? "blupal_create_outcome_unknown_manual_review" : "blupal_invoice_create_failed", invoice_id: invoiceId }, unknown ? 502 : 502);
   }
   const createdAt = new Date().toISOString();
+  const directPaymentReady = Boolean(providerInvoice.card_number);
   await env.DB.prepare(
-    "UPDATE invoices SET status='waiting_for_bank',blupal_invoice_id=?,blupal_payment_link=?,blupal_card_number=?,blupal_amount_irr=?,blupal_final_amount_irr=?,blupal_mode=?,blupal_status='PENDING',blupal_last_checked_at=?,updated_at=? WHERE id=? AND status='created'"
-  ).bind(providerInvoice.invoice_id,providerInvoice.payment_link,providerInvoice.card_number,providerInvoice.amount_irr,providerInvoice.final_amount_irr,providerInvoice.mode,createdAt,createdAt,invoiceId).run();
+    "UPDATE invoices SET status=?,blupal_invoice_id=?,blupal_payment_link=NULL,blupal_card_number=?,blupal_amount_irr=?,blupal_final_amount_irr=?,blupal_mode=?,blupal_status='PENDING',payment_provider_error=?,blupal_last_checked_at=?,updated_at=? WHERE id=? AND status='created'"
+  ).bind(directPaymentReady ? "waiting_for_bank" : "under_review",providerInvoice.invoice_id,providerInvoice.card_number,providerInvoice.amount_irr,providerInvoice.final_amount_irr,providerInvoice.mode,directPaymentReady ? null : "payment_card_details_unavailable",createdAt,createdAt,invoiceId).run();
   const row = await env.DB.prepare(
-    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
-    "blupal_invoice_id,blupal_payment_link,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
+    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,public_token," +
+    "blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
     "FROM invoices WHERE id=? LIMIT 1"
   ).bind(invoiceId).first();
   await env.DB.prepare(
     "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
   ).bind(crypto.randomUUID(),context.user.id,"blupal_invoice_created","invoice",invoiceId,JSON.stringify({merchant_id:context.merchant.merchant_id,amount_toman:amountToman,blupal_invoice_id:providerInvoice.invoice_id})).run();
-  return json({ ok: true, invoice: safeInvoiceView(row) }, 201);
+  return directPaymentReady ? json({ ok: true, invoice: safeInvoiceView(row) }, 201) : json({ ok: false, error: "payment_card_details_unavailable", invoice: safeInvoiceView(row) }, 502);
 }
 async function reconcileBlupalInvoice(env, invoice, providerStatus) {
   const now = new Date().toISOString();
@@ -750,6 +893,19 @@ async function route(request, env) {
   const path = new URL(request.url).pathname;
   const method = request.method.toUpperCase();
 
+  const checkoutPath = path.match(/^\/pay\/([a-f0-9]{32})$/i);
+  if (method === "GET" && checkoutPath) {
+    return new Response(CHECKOUT_HTML, {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+      }
+    });
+  }
   if (method === "GET" && (path === "/" || path === "/app")) {
     return new Response(APP_HTML, {
       status: 200,
@@ -777,8 +933,12 @@ async function route(request, env) {
       ok: true, product: "GRAM PAY", asset_symbol: "GRAM", network_code: "TON",
       languages: ["fa", "en"], themes: ["light", "dark"], settlement_interval_minutes: 60,
       operating_mode: readiness.mode,
-      features: { market_data: true, invoices: readiness.can_accept_payments, bank_verification: false, live_exchange_orders: false, withdrawals: false }, payment_provider: "blupal"
+      features: { market_data: true, invoices: readiness.can_accept_payments, bank_verification: false, live_exchange_orders: false, withdrawals: false }, payment_provider: undefined
     });
+  }
+  const publicInvoiceMatch = path.match(/^\/api\/v1\/public\/invoices\/([a-f0-9]{32})$/i);
+  if (method === "GET" && publicInvoiceMatch) {
+    return await publicInvoiceDetails(env, publicInvoiceMatch[1]);
   }
   if (method === "GET" && path === "/api/v1/public/market/gram") {
     try {
@@ -807,6 +967,12 @@ async function route(request, env) {
     const user = await getSessionUser(request, env);
     return user ? json({ ok: true, user: safeUser(user) }) : json({ ok: false, error: "unauthorized" }, 401);
   }
+  if (method === "GET" && path === "/api/v1/merchant/wallets") {
+    return await merchantWalletList(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/merchant/wallets") {
+    return await createMerchantWallet(request, env);
+  }
   if (method === "GET" && path === "/api/v1/merchant/invoices") {
     return await merchantInvoiceList(request, env);
   }
@@ -834,6 +1000,13 @@ async function route(request, env) {
     if (auth.response) return auth.response;
     const result = await env.DB.prepare("SELECT setting_key,setting_value FROM system_settings ORDER BY setting_key").all();
     return json({ ok: true, settings: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/admin/wallets") {
+    return await adminWalletList(request, env);
+  }
+  const adminWalletReviewMatch = path.match(/^\/api\/v1\/admin\/wallets\/([a-f0-9-]+)\/(verify|disable)$/i);
+  if (method === "POST" && adminWalletReviewMatch) {
+    return await adminReviewWallet(request, env, adminWalletReviewMatch[1], adminWalletReviewMatch[2].toLowerCase());
   }
   if (method === "GET" && path === "/api/v1/admin/merchants") {
     const auth = await adminOnly(request, env);
