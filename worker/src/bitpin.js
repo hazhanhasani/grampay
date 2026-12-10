@@ -77,3 +77,51 @@ export function bitpinCredentialStatus(env) {
     market_symbol: String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT").trim().toUpperCase().replace("/", "_")
   };
 }
+
+
+async function privateJson(url, options = {}) {
+  let response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      redirect: "error",
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch {
+    throw new Error("bitpin_network_unavailable");
+  }
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const prefix = options.method === "POST" ? "bitpin_auth_http_" : "bitpin_wallet_http_";
+    throw new Error(prefix + response.status);
+  }
+  return unwrap(payload);
+}
+
+export async function testBitpinPrivateConnection(env) {
+  const apiKey = String(env.BITPIN_API_KEY || "").trim();
+  const secretKey = String(env.BITPIN_SECRET_KEY || "").trim();
+  if (!apiKey || !secretKey) throw new Error("bitpin_credentials_missing");
+
+  const base = baseUrl(env);
+  const tokens = await privateJson(base + "/api/v1/usr/authenticate/", {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({ api_key: apiKey, secret_key: secretKey })
+  });
+  const accessToken = String(tokens?.access || "").trim();
+  if (!accessToken) throw new Error("bitpin_auth_invalid_response");
+
+  const wallets = await privateJson(base + "/api/v1/wlt/wallets/", {
+    method: "GET",
+    headers: { accept: "application/json", Authorization: "Bearer " + accessToken }
+  });
+  const rows = Array.isArray(wallets) ? wallets : Array.isArray(wallets?.results) ? wallets.results : null;
+  if (!rows) throw new Error("bitpin_wallet_invalid_response");
+
+  return {
+    authenticated: true,
+    wallet_count: rows.length,
+    checked_at: new Date().toISOString()
+  };
+}
