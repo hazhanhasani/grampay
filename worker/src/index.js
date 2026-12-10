@@ -364,6 +364,9 @@ async function route(request, env) {
   if (method === "POST" && path === "/api/v1/admin/telegram/webhook") {
     return await adminConfigureTelegram(request, env);
   }
+  if (method === "GET" && (path === "/api/v1/webhooks/telegram" || path === "/api/v1/webhooks/telegram/")) {
+    return Response.redirect(new URL("/", request.url), 302);
+  }
   if (method === "POST" && path === "/api/v1/webhooks/telegram") {
     try { return await telegramWebhook(request, env); }
     catch { return json({ ok: false, error: "webhook_processing_failed" }, 400); }
