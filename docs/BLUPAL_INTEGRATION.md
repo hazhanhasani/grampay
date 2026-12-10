@@ -50,7 +50,7 @@ The published create endpoint does not document a provider-side idempotency key.
 
 ## Current launch gate
 
-The BluPal Live invoice adapter, server-side payment verification and GRAM PAY checkout are implemented. Live invoice creation is enabled only when the BluPal Live API key, `BLUPAL_LIVE_PAYMENTS_ENABLED=true`, a valid public Bitpin market configuration and a verified merchant destination wallet are present. Bitpin private trading credentials and an automated TON payout adapter are not required.
+The BluPal Live invoice adapter, server-side payment verification and GRAM PAY checkout are implemented. Live invoice creation is enabled only when the BluPal Live API key has passed a read-only lookup against an existing Live invoice, `BLUPAL_LIVE_PAYMENTS_ENABLED=true`, a valid public Bitpin market configuration and a verified merchant destination wallet are present. Changing the API key or reference invoice ID clears that verification and locks new invoice creation until the read-only check succeeds again. Bitpin private trading credentials and an automated TON payout adapter are not required.
 
 Bitpin is a public market-data source only. The Worker reads the public GRAM/IRT quote and never authenticates to Bitpin or accesses private account endpoints.
 
