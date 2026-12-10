@@ -12,7 +12,7 @@ const INIT_MAX_AGE = 24 * 60 * 60;
 
 const INTEGRATION_CONFIG_SETTING_KEY = "integration_config_v1";
 const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
-const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED"];
+const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BLUPAL_LIVE_API_VERIFIED_AT","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED"];
 const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED"]);
 function integrationBase64Encode(bytes){let binary="";for(let i=0;i<bytes.length;i+=1)binary+=String.fromCharCode(bytes[i]);return btoa(binary);}
 function integrationBase64Decode(value){const binary=atob(String(value||""));return Uint8Array.from(binary,character=>character.charCodeAt(0));}
@@ -67,6 +67,8 @@ async function adminSaveIntegrationConfig(request,env){
  const values=body&&body.values&&typeof body.values==="object"&&!Array.isArray(body.values)?body.values:body;
  if(!values||typeof values!=="object"||Array.isArray(values))return json({ok:false,error:"invalid_integration_config"},400);
  let next;try{next=await readStoredIntegrationConfig(env);}catch{return json({ok:false,error:"integration_config_decryption_failed"},503);}
+ const previousBlupalKey=String(next.BLUPAL_API_KEY||"");
+ const previousBlupalTestInvoiceId=String(next.BLUPAL_TEST_INVOICE_ID||"");
  const updatedFields=[];
  for(const field of INTEGRATION_PLAIN_FIELDS){
   if(!Object.prototype.hasOwnProperty.call(values,field))continue;
@@ -91,6 +93,12 @@ async function adminSaveIntegrationConfig(request,env){
  }
  const clearSecrets=Array.isArray(body.clear_secrets)?body.clear_secrets:[];
  for(const field of clearSecrets){if(!INTEGRATION_SECRET_FIELDS.includes(field))continue;next[field]=null;updatedFields.push(field);}
+ const nextBlupalKey=String(next.BLUPAL_API_KEY||"");
+ const nextBlupalTestInvoiceId=String(next.BLUPAL_TEST_INVOICE_ID||"");
+ if(nextBlupalKey!==previousBlupalKey || nextBlupalTestInvoiceId!==previousBlupalTestInvoiceId){
+  delete next.BLUPAL_LIVE_API_VERIFIED_AT;
+  updatedFields.push("BLUPAL_LIVE_API_VERIFIED_AT");
+ }
  if(next.BLUPAL_TEST_INVOICE_ID&&!/^[0-9]{1,20}$/.test(String(next.BLUPAL_TEST_INVOICE_ID)))return json({ok:false,error:"invalid_blupal_test_invoice_id"},400);
  if(next.BANK_PROVIDER&&!["zibal","custom"].includes(String(next.BANK_PROVIDER).toLowerCase()))return json({ok:false,error:"invalid_bank_provider"},400);
  for(const field of ["BANK_API_BASE","TON_RPC_URL"]){
@@ -1498,7 +1506,9 @@ function integrationReadiness(env) {
   const marketSymbolValid = /^[A-Z0-9]+_[A-Z0-9]+$/.test(marketSymbol);
   const blupal = blupalCredentialStatus(env);
   const blupalLiveSwitch = String(env.BLUPAL_LIVE_PAYMENTS_ENABLED || "").toLowerCase() === "true";
-  const canCreateInvoices = blupal.configured && blupalLiveSwitch && bitpinApiBaseValid && marketSymbolValid;
+  const blupalLiveApiVerifiedAt = String(env.BLUPAL_LIVE_API_VERIFIED_AT || "").trim();
+  const blupalLiveApiVerified = Boolean(blupalLiveApiVerifiedAt && Number.isFinite(Date.parse(blupalLiveApiVerifiedAt)));
+  const canCreateInvoices = blupal.configured && blupalLiveSwitch && blupalLiveApiVerified && bitpinApiBaseValid && marketSymbolValid;
   const treasuryRpcConfigured = Boolean(String(env.TON_RPC_URL || DEFAULT_TON_RPC_URL).trim());
   const manualSettlementEnabled = true;
   return {
@@ -1522,7 +1532,13 @@ function integrationReadiness(env) {
       separate_bank_adapter_required: false,
       verification_source: "blupal_invoice_api"
     },
-    blupal: { ...blupal, live_switch_enabled: blupalLiveSwitch, can_create_invoices: canCreateInvoices },
+    blupal: {
+      ...blupal,
+      live_switch_enabled: blupalLiveSwitch,
+      live_api_verified: blupalLiveApiVerified,
+      live_api_verified_at: blupalLiveApiVerifiedAt || null,
+      can_create_invoices: canCreateInvoices
+    },
     bitpin: {
       api_base_valid: bitpinApiBaseValid,
       market_symbol: marketSymbol,
@@ -1548,6 +1564,7 @@ function integrationReadiness(env) {
     missing: [
       ...(!blupal.configured ? ["blupal_live_api_key"] : []),
       ...(!blupalLiveSwitch ? ["blupal_live_payments_switch"] : []),
+      ...(!blupalLiveApiVerified ? ["blupal_live_api_verification"] : []),
       ...(!bitpinApiBaseValid ? ["bitpin_market_api_base"] : []),
       ...(!marketSymbolValid ? ["bitpin_market_symbol"] : [])
     ]
@@ -1738,10 +1755,15 @@ async function adminTestIntegration(request, env) {
     try {
       const result = await getBlupalInvoice(env, invoiceId);
       if (result.mode !== "live") throw new BlupalApiError("blupal_invoice_mode_mismatch", 502, false);
+      const verifiedAt = new Date().toISOString();
+      const storedConfig = await readStoredIntegrationConfig(env);
+      storedConfig.BLUPAL_LIVE_API_VERIFIED_AT = verifiedAt;
+      await writeStoredIntegrationConfig(env,storedConfig);
       return json({
         ok: true, provider, status: "connected", read_only: true,
         invoice_source: invoiceSource,
-        invoice_status: result.status, mode: result.mode, checked_at: new Date().toISOString()
+        invoice_status: result.status, mode: result.mode, checked_at: verifiedAt,
+        live_invoice_creation_unlocked: true
       });
     } catch (error) {
       const code = String(error?.code || "blupal_provider_unavailable").slice(0, 100);
