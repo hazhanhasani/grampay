@@ -61,6 +61,9 @@ if (APP_HTML.includes('id="cfgTonPrivateKey"') || APP_HTML.includes('id="cfgTonP
 if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
   throw new Error("Telegram Mini App login recovery is missing.");
 }
+if (APP_HTML.includes("pendingInvoiceIdempotencyKey") || !APP_HTML.includes('"gp-invoice-idempotency:"')) {
+  throw new Error("Invoice retry keys must be isolated per user and amount.");
+}
 const mobileAdminNav = APP_HTML.slice(APP_HTML.indexOf('id="mobileAdminNav"'), APP_HTML.indexOf("</nav>", APP_HTML.indexOf('id="mobileAdminNav"')));
 if (!mobileAdminNav.includes('data-page="admin-integrations"')) {
   throw new Error("Mobile admin navigation is missing the integration settings page.");
