@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check src/index.js && node --check src/ui.js && node --check src/bitpin.js && node scripts/check-ui.mjs && node scripts/check-bitpin.mjs"
+    "check": "node --check src/index.js && node --check src/ui.js && node --check src/bitpin.js && node --check src/blupal.js && node scripts/check-ui.mjs && node scripts/check-bitpin.mjs && node scripts/check-blupal.mjs"
   }
 }
