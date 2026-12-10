@@ -83,7 +83,8 @@ async function adminSaveIntegrationConfig(request,env){
  }
  const clearSecrets=Array.isArray(body.clear_secrets)?body.clear_secrets:[];
  for(const field of clearSecrets){if(!INTEGRATION_SECRET_FIELDS.includes(field))continue;next[field]=null;updatedFields.push(field);}
- if(next.BLUPAL_TEST_INVOICE_ID&&!/^[0-9]{1,20}$/.test(String(next.BLUPAL_TEST_INVOICE_ID)))return json({ok:false,error:"invalid_blupal_test_invoice_id"},400);\n if(next.BANK_PROVIDER&&!["zibal","custom"].includes(String(next.BANK_PROVIDER).toLowerCase()))return json({ok:false,error:"invalid_bank_provider"},400);
+ if(next.BLUPAL_TEST_INVOICE_ID&&!/^[0-9]{1,20}$/.test(String(next.BLUPAL_TEST_INVOICE_ID)))return json({ok:false,error:"invalid_blupal_test_invoice_id"},400);
+ if(next.BANK_PROVIDER&&!["zibal","custom"].includes(String(next.BANK_PROVIDER).toLowerCase()))return json({ok:false,error:"invalid_bank_provider"},400);
  for(const field of ["BANK_API_BASE","TON_RPC_URL"]){
   if(!next[field])continue;let parsed;try{parsed=new URL(next[field]);}catch{return json({ok:false,error:"invalid_https_url",field},400);}
   if(parsed.protocol!=="https:")return json({ok:false,error:"invalid_https_url",field},400);
