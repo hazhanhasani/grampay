@@ -41,6 +41,9 @@ if (!APP_HTML.includes("network_forbidden") || !APP_HTML.includes("دسترسی 
 if (!APP_HTML.includes("شناسه یک فاکتور Live موجود را در تنظیمات BluPal وارد کنید")) {
   throw new Error("BluPal read-only invoice prerequisite is not actionable.");
 }
+if (!APP_HTML.includes("HTTP 406") || !APP_HTML.includes("کلید و Secret و IP مجاز را بررسی کنید")) {
+  throw new Error("Bitpin HTTP 406 authentication guidance is missing.");
+}
 if (!APP_HTML.includes("ارتباط خروجی Worker با سرورهای Bitpin برقرار نشد") ||
     !APP_HTML.includes("ارتباط خروجی Worker با TON Center برقرار نشد") ||
     !APP_HTML.includes("هیچ فاکتور آزمایشی ساخته نشد")) {
