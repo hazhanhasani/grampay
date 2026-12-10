@@ -10,10 +10,10 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe temporary read-only Cloudflare Worker
+      - name: Probe production public market endpoint
         run: |
           set -eu
-          curl --silent --show-error --fail-with-body --max-time 25 -D /tmp/egress-headers.txt \
-            'https://gram-pay-egress-probe.hazhanhasani4268.workers.dev/?check=targeted' \
+          curl --silent --show-error --max-time 25 -D /tmp/market-headers.txt \
+            https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/public/market/gram \
             | python3 -m json.tool
-          cat /tmp/egress-headers.txt
+          cat /tmp/market-headers.txt
