@@ -30,7 +30,10 @@ const requiredOnboardingElements = [
   'id="merchantApplicationForm"',
   'id="gatePending"',
   'id="gateThemeToggle"',
-  'id="adminApplicationsContent"'
+  'id="adminApplicationsContent"',
+  'id="merchantInvoiceForm"',
+  'id="invoiceCreateSubmit"',
+  'id="merchantInvoicesContent"'
 ];
 for (const element of requiredOnboardingElements) {
   if (!APP_HTML.includes(element)) {
