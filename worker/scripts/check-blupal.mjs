@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import {
+  blupalCredentialStatus,
+  createBlupalInvoice,
+  getBlupalInvoice,
+  BlupalApiError
+} from "../src/blupal.js";
+
+const originalFetch = globalThis.fetch;
+const liveEnv = { BLUPAL_API_KEY: "blu_live_test-secret-not-real" };
+try {
+  assert.equal(blupalCredentialStatus(liveEnv).configured, true);
+  assert.equal(blupalCredentialStatus({ BLUPAL_API_KEY: "blu_test_example" }).configured, false);
+  assert.equal(blupalCredentialStatus({}).configured, false);
+
+  let lastRequest;
+  globalThis.fetch = async (url, init) => {
+    lastRequest = { url: String(url), init };
+    return new Response(JSON.stringify({
+      success: true,
+      invoice_id: 123456,
+      amount: 1000000,
+      final_amount: 1000456,
+      status: "PENDING",
+      payment_link: "https://blupal.top/payment/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      card_number: "6219861012345678",
+      mode: "live",
+      expires_at: null
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const created = await createBlupalInvoice(liveEnv, 1000000);
+  assert.equal(lastRequest.url, "https://blupal.top/api/v1/invoices/create");
+  assert.equal(lastRequest.init.method, "POST");
+  assert.equal(lastRequest.init.headers["X-API-Key"], liveEnv.BLUPAL_API_KEY);
+  assert.deepEqual(JSON.parse(lastRequest.init.body), { amount: 1000000 });
+  assert.equal(created.invoice_id, "123456");
+  assert.equal(created.final_amount_irr, 1000456);
+  assert.equal(created.mode, "live");
+  assert.equal(created.card_number, "6219861012345678");
+
+  globalThis.fetch = async (url, init) => {
+    lastRequest = { url: String(url), init };
+    return new Response(JSON.stringify({
+      success: true, invoice_id: 123456, status: "PAID",
+      transaction_id: 98765, amount: 1000000, final_amount: 1000456,
+      mode: "live", expires_at: null
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const status = await getBlupalInvoice(liveEnv, "123456");
+  assert.equal(lastRequest.url, "https://blupal.top/api/v1/invoices/123456");
+  assert.equal(lastRequest.init.method, "GET");
+  assert.equal(status.status, "PAID");
+  assert.equal(status.transaction_id, "98765");
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: true, invoice_id: 123456, amount: 1000000, final_amount: 1000456,
+    status: "PENDING", payment_link: "https://evil.example/payment/abc", mode: "live"
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  await assert.rejects(() => createBlupalInvoice(liveEnv, 1000000), /blupal_invalid_invoice_create_response/);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: true, invoice_id: 123456, amount: 1000000, final_amount: 1002000,
+    status: "PENDING", payment_link: "https://blupal.top/payment/abc", mode: "live"
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  await assert.rejects(() => createBlupalInvoice(liveEnv, 1000000), /blupal_invalid_invoice_create_response/);
+
+  globalThis.fetch = async () => { throw new Error("network unavailable"); };
+  await assert.rejects(async () => {
+    try { await createBlupalInvoice(liveEnv, 1000000); }
+    catch (error) {
+      assert.equal(error instanceof BlupalApiError, true);
+      assert.equal(error.outcomeUnknown, true);
+      throw error;
+    }
+  }, /blupal_network_outcome_unknown/);
+
+  await assert.rejects(() => createBlupalInvoice({ BLUPAL_API_KEY: "blu_test_sandbox" }, 1000000), /blupal_live_key_required/);
+  await assert.rejects(() => createBlupalInvoice(liveEnv, 99999), /blupal_amount_out_of_range/);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log("BluPal live adapter checks passed.");
