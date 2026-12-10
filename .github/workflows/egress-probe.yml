@@ -1,4 +1,4 @@
-name: Temporary GRAM PAY egress probe
+name: Temporary GRAM PAY read-only integration probe
 on:
   push:
     branches:
@@ -10,10 +10,9 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Run exact Bitpin adapter read-only
+      - name: Run one-time read-only provider checks (no payments or transfers)
         run: |
           set -eu
-          curl --silent --show-error --fail-with-body --max-time 25 -D /tmp/adapter-headers.txt \
-            'https://gram-pay-egress-probe.hazhanhasani4268.workers.dev/?check=follow-redirect-retry' \
+          curl --silent --show-error --fail-with-body --max-time 40 \
+            'https://gram-pay-integration-probe.hazhanhasani4268.workers.dev/gpay-readonly-7e4c91b8d2a64f03a7d9c5e1b4f8260a' \
             | python3 -m json.tool
-          cat /tmp/adapter-headers.txt
