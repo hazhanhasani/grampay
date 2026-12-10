@@ -2,9 +2,9 @@ name: GRAM PAY Worker checks
 
 on:
   push:
-    branches: ["main", "bootstrap/**"]
+    branches: ["main", "bootstrap/**", "feature/**"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "bootstrap/**"]
 
 jobs:
   worker-check:
