@@ -35,7 +35,7 @@ function liveApiKey(env) {
 
 async function blupalRequest(env, path, options = {}) {
   const key = liveApiKey(env);
-  if (!/^\/v1\/invoices(?:\/\d+)?$/.test(path)) throw new BlupalApiError("blupal_invalid_endpoint", 500, false);
+  if (!/^\/v1\/invoices(?:\/create|\/\d+)?$/.test(path)) throw new BlupalApiError("blupal_invalid_endpoint", 500, false);
   let response;
   try {
     response = await fetch(API_BASE + path, {
