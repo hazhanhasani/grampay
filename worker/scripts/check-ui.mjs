@@ -114,7 +114,7 @@ for (const element of requiredOnboardingElements) {
     throw new Error("Missing merchant onboarding element: " + element);
   }
 }
-if (!APP_HTML.includes("applyRequestedPage") || !APP_HTML.includes('searchParams.get("page")')) {
+if (!APP_HTML.includes("applyRequestedPage") || !APP_HTML.includes('new URLSearchParams(window.location.search || "").get("page")')) {
   throw new Error("Telegram Mini App deep-link navigation is missing.");
 }
 if (!APP_HTML.includes("/api/v1/merchant/api-keys") || !APP_HTML.includes("/api/v1/merchant/webhooks")) {
