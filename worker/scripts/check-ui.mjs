@@ -1,0 +1,22 @@
+import { APP_HTML } from "../src/ui.js";
+
+const inlineScripts = [...APP_HTML.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)];
+if (inlineScripts.length !== 1) {
+  throw new Error("Expected exactly one inline application script.");
+}
+new Function(inlineScripts[0][1]);
+
+const requiredPages = [
+  "dashboard", "invoices", "settlements", "wallet", "developers", "settings",
+  "admin-dashboard", "admin-merchants", "admin-payments",
+  "admin-reconciliation", "admin-settlements", "admin-risk", "admin-audit"
+];
+for (const page of requiredPages) {
+  if (!APP_HTML.includes('id="page-' + page + '"')) {
+    throw new Error("Missing UI page: " + page);
+  }
+}
+if (!APP_HTML.includes('data-theme="dark"') || !APP_HTML.includes('id="mobileNav"')) {
+  throw new Error("Theme or mobile navigation shell is missing.");
+}
+console.log("GRAM PAY UI syntax and page checks passed.");
