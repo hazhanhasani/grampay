@@ -1,4 +1,5 @@
 import { APP_HTML } from "./ui.js";
+import { getGramMarketQuote, bitpinCredentialStatus } from "./bitpin.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 5 * 60;
@@ -410,6 +411,33 @@ async function adminConfigureTelegram(request, env) {
     return json({ ok: false, error: "telegram_setup_failed" }, 502);
   }
 }
+function integrationReadiness(env) {
+  const bankProvider = String(env.BANK_PROVIDER || "").trim().toLowerCase();
+  const bankConfigured = Boolean(
+    bankProvider &&
+    ((bankProvider === "zibal" && env.ZIBAL_ACCESS_TOKEN && env.ZIBAL_ACCOUNT_NUMBER) ||
+     (bankProvider !== "zibal" && env.BANK_API_BASE && env.BANK_API_TOKEN && env.BANK_ACCOUNT_ID))
+  );
+  const bitpin = bitpinCredentialStatus(env);
+  const treasuryConfigured = Boolean(env.TON_TREASURY_ADDRESS && env.TON_TREASURY_PRIVATE_KEY && env.TON_RPC_URL);
+  const liveSwitch = String(env.LIVE_OPERATIONS_ENABLED || "").toLowerCase() === "true";
+  const ready = bankConfigured && bitpin.configured && treasuryConfigured && liveSwitch;
+  return {
+    mode: ready ? "production" : "production_setup_pending",
+    live_operations_enabled: ready,
+    can_accept_payments: ready,
+    bank: { provider: bankProvider || null, configured: bankConfigured },
+    bitpin: { credentials_configured: bitpin.configured, market_symbol: bitpin.market_symbol, api_base: bitpin.api_base },
+    treasury: { configured: treasuryConfigured, network: "TON", asset: "GRAM" },
+    live_switch_enabled: liveSwitch,
+    missing: [
+      ...(!bankConfigured ? ["bank_provider"] : []),
+      ...(!bitpin.configured ? ["bitpin_api_credentials"] : []),
+      ...(!treasuryConfigured ? ["ton_treasury"] : []),
+      ...(!liveSwitch ? ["live_operations_switch"] : [])
+    ]
+  };
+}
 async function adminOverview(env) {
   const counts = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM merchants").first(),
@@ -417,11 +445,17 @@ async function adminOverview(env) {
     env.DB.prepare("SELECT COUNT(*) AS n FROM bank_transactions WHERE status='confirmed'").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM settlement_batches WHERE status IN ('queued','review','approved','processing')").first()
   ]);
+  const readiness = integrationReadiness(env);
   return json({
-    ok: true, mode: "simulation",
+    ok: true, mode: readiness.mode, live_operations_enabled: readiness.live_operations_enabled,
     live_trading_enabled: false, bank_verification_enabled: false, payouts_enabled: false,
     counts: { merchants: counts[0]?.n || 0, invoices: counts[1]?.n || 0, confirmed_bank_transactions: counts[2]?.n || 0, unsettled_batches: counts[3]?.n || 0 }
   });
+}
+async function adminIntegrations(request, env) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  return json({ ok: true, integrations: integrationReadiness(env) });
 }
 async function route(request, env) {
   const path = new URL(request.url).pathname;
@@ -440,18 +474,31 @@ async function route(request, env) {
       }
     });
   }
-  if (method === "GET" && path === "/api/v1/status") return json({ service: SERVICE, status: "online", mode: "simulation" });
+  if (method === "GET" && path === "/api/v1/status") {
+    const readiness = integrationReadiness(env);
+    return json({ service: SERVICE, status: "online", mode: readiness.mode, live_operations_enabled: readiness.live_operations_enabled });
+  }
   if (method === "GET" && path === "/health") {
     const row = await env.DB.prepare("SELECT 1 AS ok").first();
-    return json({ ok: row?.ok === 1, service: SERVICE, database: row?.ok === 1 ? "connected" : "unavailable", mode: "simulation" }, row?.ok === 1 ? 200 : 503);
+    return json({ ok: row?.ok === 1, service: SERVICE, database: row?.ok === 1 ? "connected" : "unavailable" }, row?.ok === 1 ? 200 : 503);
   }
   if (method === "GET" && path === "/api/v1/public/config") {
+    const readiness = integrationReadiness(env);
     return json({
       ok: true, product: "GRAM PAY", asset_symbol: "GRAM", network_code: "TON",
       languages: ["fa", "en"], themes: ["light", "dark"], settlement_interval_minutes: 60,
-      operating_mode: "simulation",
-      features: { invoices: false, bank_verification: false, live_exchange_orders: false, withdrawals: false }
+      operating_mode: readiness.mode,
+      features: { invoices: readiness.can_accept_payments, bank_verification: readiness.bank.configured, live_exchange_orders: readiness.bitpin.credentials_configured, withdrawals: readiness.treasury.configured }
     });
+  }
+  if (method === "GET" && path === "/api/v1/public/market/gram") {
+    try {
+      const quote = await getGramMarketQuote(env);
+      return json({ ok: true, quote }, 200, { "cache-control": "public, max-age=5, stale-while-revalidate=5" });
+    } catch (error) {
+      const reason = String(error?.message || "bitpin_market_unavailable").slice(0, 100);
+      return json({ ok: false, error: reason, source: "bitpin" }, 503);
+    }
   }
   if (method === "POST" && path === "/api/v1/auth/telegram") {
     try { return await telegramLogin(request, env); }
@@ -475,6 +522,9 @@ async function route(request, env) {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
     return adminOverview(env);
+  }
+  if (method === "GET" && path === "/api/v1/admin/integrations") {
+    return await adminIntegrations(request, env);
   }
   if (method === "GET" && path === "/api/v1/admin/settings") {
     const auth = await adminOnly(request, env);
