@@ -35,6 +35,12 @@ if (!APP_HTML.includes('data-integration-test="bitpin">بررسی API خصوصی
 if (!APP_HTML.includes("/api/v1/admin/integrations/test")) {
   throw new Error("Live integration test endpoint is not wired to the UI.");
 }
+if (!APP_HTML.includes("network_forbidden") || !APP_HTML.includes("دسترسی TON Center از این سرور رد شد")) {
+  throw new Error("TON network-forbidden guidance is missing from integration diagnostics.");
+}
+if (!APP_HTML.includes("شناسه یک فاکتور Live موجود را در تنظیمات BluPal وارد کنید")) {
+  throw new Error("BluPal read-only invoice prerequisite is not actionable.");
+}
 for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBlupalTestInvoiceId"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
   if (!APP_HTML.includes(element)) throw new Error("Missing admin integration control: " + element);
 }
