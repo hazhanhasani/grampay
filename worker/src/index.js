@@ -1,3 +1,4 @@
+import { APP_HTML } from "./ui.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 5 * 60;
@@ -144,7 +145,20 @@ async function route(request, env) {
   const path = new URL(request.url).pathname;
   const method = request.method.toUpperCase();
 
-  if (method === "GET" && path === "/") return json({ service: SERVICE, status: "online", mode: "simulation" });
+  if (method === "GET" && (path === "/" || path === "/app")) {
+    return new Response(APP_HTML, {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "permissions-policy": "camera=(), microphone=(), geolocation=()",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors https://web.telegram.org https://*.telegram.org"
+      }
+    });
+  }
+  if (method === "GET" && path === "/api/v1/status") return json({ service: SERVICE, status: "online", mode: "simulation" });
   if (method === "GET" && path === "/health") {
     const row = await env.DB.prepare("SELECT 1 AS ok").first();
     return json({ ok: row?.ok === 1, service: SERVICE, database: row?.ok === 1 ? "connected" : "unavailable", mode: "simulation" }, row?.ok === 1 ? 200 : 503);
