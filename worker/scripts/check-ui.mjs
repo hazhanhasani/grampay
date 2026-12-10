@@ -29,8 +29,14 @@ if (!APP_HTML.includes('id="integrationHealthGrid"') || !APP_HTML.includes('id="
 for (const provider of ["blupal","bitpin","ton","telegram"]) {
   if (!APP_HTML.includes('data-integration-test="' + provider + '"')) throw new Error("Missing live integration test control: " + provider);
 }
-if (!APP_HTML.includes('data-integration-test="bitpin">بررسی API خصوصی و بازار</button>')) {
-  throw new Error("Bitpin private API test button label is inconsistent.");
+if (!APP_HTML.includes('data-integration-test="bitpin">بررسی قیمت عمومی</button>')) {
+  throw new Error("Bitpin public market-only test control is missing.");
+}
+if (["cfgBitpinApiKey","cfgBitpinSecretKey","BITPIN_API_KEY","BITPIN_SECRET_KEY","bitpin_auth_http","HTTP 406"].some(value => APP_HTML.includes(value))) {
+  throw new Error("Private Bitpin credentials or authentication diagnostics must not appear in the Mini App.");
+}
+if (!APP_HTML.includes("Bitpin فقط برای دریافت قیمت عمومی GRAM/IRT استفاده می‌شود")) {
+  throw new Error("Bitpin must be described as a public market-data-only provider.");
 }
 if (!APP_HTML.includes("/api/v1/admin/integrations/test")) {
   throw new Error("Live integration test endpoint is not wired to the UI.");
@@ -41,15 +47,12 @@ if (!APP_HTML.includes("network_forbidden") || !APP_HTML.includes("دسترسی 
 if (!APP_HTML.includes("شناسه یک فاکتور Live موجود را در تنظیمات BluPal وارد کنید")) {
   throw new Error("BluPal read-only invoice prerequisite is not actionable.");
 }
-if (!APP_HTML.includes("HTTP 406") || !APP_HTML.includes("کلید و Secret و IP مجاز را بررسی کنید")) {
-  throw new Error("Bitpin HTTP 406 authentication guidance is missing.");
-}
 if (!APP_HTML.includes("ارتباط خروجی Worker با سرورهای Bitpin برقرار نشد") ||
     !APP_HTML.includes("ارتباط خروجی Worker با TON Center برقرار نشد") ||
     !APP_HTML.includes("هیچ فاکتور آزمایشی ساخته نشد")) {
   throw new Error("Persian provider network and BluPal diagnostic guidance is missing.");
 }
-for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBlupalTestInvoiceId"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
+for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBlupalTestInvoiceId"','id="cfgBitpinApiBase"','id="cfgBitpinMarketSymbol"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
   if (!APP_HTML.includes(element)) throw new Error("Missing admin integration control: " + element);
 }
 if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
@@ -94,11 +97,30 @@ const requiredOnboardingElements = [
   'id="merchantWalletForm"',
   'id="merchantWalletMemo"',
   'id="merchantWalletsContent"',
-  'id="adminWalletsContent"'
+  'id="adminWalletsContent"',
+  'id="apiKeyForm"',
+  'id="apiKeyLabel"',
+  'id="apiKeyExpiry"',
+  'id="apiKeysContent"',
+  'id="apiKeySecretResult"',
+  'id="webhookForm"',
+  'id="webhookUrl"',
+  'id="webhooksContent"',
+  'id="webhookSecretResult"',
+  'id="developerDocs"'
 ];
 for (const element of requiredOnboardingElements) {
   if (!APP_HTML.includes(element)) {
     throw new Error("Missing merchant onboarding element: " + element);
   }
+}
+if (!APP_HTML.includes("applyRequestedPage") || !APP_HTML.includes('searchParams.get("page")')) {
+  throw new Error("Telegram Mini App deep-link navigation is missing.");
+}
+if (!APP_HTML.includes("/api/v1/merchant/api-keys") || !APP_HTML.includes("/api/v1/merchant/webhooks")) {
+  throw new Error("Developer API key and webhook management endpoints are not wired.");
+}
+if (!APP_HTML.includes("invoiceCreateUnavailable") || !APP_HTML.includes("مجوز صدور فاکتور")) {
+  throw new Error("BluPal invoice creation readiness guidance is missing.");
 }
 console.log("GRAM PAY UI syntax, page and onboarding checks passed.");
