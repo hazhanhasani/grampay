@@ -62,7 +62,7 @@ The request amount is supplied in integer Toman and converted to Rial (`amount_t
 
 All admin routes require an authenticated session whose role is `admin`.
 
-The integration test endpoint never creates a test invoice, places an exchange order, broadcasts a TON transaction or changes a provider setting. BluPal is checked against the latest existing provider invoice (if one exists); Bitpin authenticates with the configured API key/secret and reads the wallet list without returning balances, then checks the public GRAM/IRT market feed; TON checks the TON Center API v2 mainnet block endpoint. Telegram bot and webhook status is read through `/api/v1/admin/telegram/webhook`. Bank credentials remain informational until a bank adapter is implemented. Bitpin authentication is rate-limited to three requests per minute per IP and requires the API key's IP allow-list to include the Worker egress address.
+The integration test endpoint never creates a test invoice, places an exchange order, broadcasts a TON transaction or changes a provider setting. BluPal is checked against the latest existing provider invoice (if one exists); Bitpin authenticates with the configured API key/secret and reads the wallet list without returning balances, then checks the public GRAM/IRT market feed; TON checks the TON Center API v2 mainnet block endpoint. Telegram bot and webhook status is read through `/api/v1/admin/telegram/webhook`. Bank credentials remain informational until a bank adapter is implemented. Bitpin authentication is rate-limited to three requests per minute per IP and may reject requests when the API key's IP allow-list does not permit the Worker's outbound address.
 
 | Method | Path | Purpose |
 |---|---|---|
