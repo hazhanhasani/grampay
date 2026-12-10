@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection, tonCenterMasterchainUrl } from "../src/ton-rpc.js";
-import { classifyTonRpcFailure, isValidTelegramBotToken } from "../src/integration-helpers.js";
+import { classifyFetchFailure, classifyTonRpcFailure, isValidTelegramBotToken } from "../src/integration-helpers.js";
 
 assert.equal(isValidTelegramBotToken("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), true);
 assert.equal(isValidTelegramBotToken("1234:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), false);
@@ -10,6 +10,11 @@ assert.equal(classifyTonRpcFailure("ton_rpc_auth_failed"), "authentication_faile
 assert.equal(classifyTonRpcFailure("ton_rpc_rate_limited"), "rate_limited");
 assert.equal(classifyTonRpcFailure("ton_rpc_network_forbidden"), "network_forbidden");
 assert.equal(classifyTonRpcFailure("unexpected_error"), "unreachable");
+assert.equal(classifyFetchFailure({ name: "TimeoutError" }), "timeout");
+assert.equal(classifyFetchFailure({ name: "TypeError", message: "redirect mode is error" }), "redirect_blocked");
+assert.equal(classifyFetchFailure({ name: "TypeError", message: "fetch failed", cause: { code: "ENOTFOUND" } }), "dns_failure");
+assert.equal(classifyFetchFailure({ name: "TypeError", message: "fetch failed", cause: { code: "ECONNRESET" } }), "connection_failure");
+assert.equal(classifyFetchFailure({ name: "TypeError", message: "fetch failed" }), "fetch_failed");
 
 assert.equal(DEFAULT_TON_RPC_URL, "https://toncenter.com/api/v2");
 assert.equal(tonCenterMasterchainUrl(""), "https://toncenter.com/api/v2/getMasterchainInfo");
@@ -64,6 +69,9 @@ try {
     status: 429, headers: { "content-type": "application/json" }
   });
   await assert.rejects(() => testTonRpcConnection({}), /ton_rpc_rate_limited/);
+
+  globalThis.fetch = async () => { throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }); };
+  await assert.rejects(() => testTonRpcConnection({}), /ton_rpc_network_unavailable:timeout/);
 
   globalThis.fetch = async (url, init) => {
     request = { url: String(url), init };
