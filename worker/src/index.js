@@ -632,7 +632,7 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
     ).bind(crypto.randomUUID(),providerStatus.transaction_id,invoice.amount_toman,bankStatus,occurredAt,invoice.id,payloadHash,now),
     env.DB.prepare("UPDATE price_quotes SET status=? WHERE id=? AND status='reserved'")
       .bind(quoteValid ? "consumed" : "released",invoice.price_quote_id),
-    env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,NULL,?,?,?,?,?)")
+    env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,NULL,?,?,?,?)")
       .bind(crypto.randomUUID(),"blupal_payment_"+(quoteValid ? "confirmed" : "review"),"invoice",invoice.id,JSON.stringify({provider_transaction_id:providerStatus.transaction_id,quote_valid:quoteValid}))
   ];
   await env.DB.batch(statements);
