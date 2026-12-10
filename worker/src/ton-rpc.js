@@ -13,7 +13,7 @@ export function tonCenterMasterchainUrl(value) {
     throw new Error("ton_rpc_unsupported_endpoint");
   }
 
-  let path = parsed.pathname.replace(/\\/+$/, "");
+  let path = parsed.pathname.replace(/\/+$/, "");
   if (!path || path === "/") path = "/api/v2";
   if (path === "/api/v2") path += "/getMasterchainInfo";
   else if (path !== "/api/v2/getMasterchainInfo") throw new Error("ton_rpc_unsupported_endpoint");
