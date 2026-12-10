@@ -478,9 +478,14 @@ async function createMerchantWallet(request, env) {
     walletId = existing.id;
     duplicate = true;
     if (existing.status === "disabled") {
+      const activeCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM merchant_wallets WHERE merchant_id=? AND status!='disabled'")
+        .bind(context.merchant.merchant_id).first();
+      if (Number(activeCount?.n || 0) === 0) {
+        await env.DB.prepare("UPDATE merchant_wallets SET is_default=0 WHERE merchant_id=?").bind(context.merchant.merchant_id).run();
+      }
       await env.DB.prepare(
-        "UPDATE merchant_wallets SET label=?,memo=?,status='pending',verified_at=NULL WHERE id=? AND merchant_id=?"
-      ).bind(label,memo,walletId,context.merchant.merchant_id).run();
+        "UPDATE merchant_wallets SET label=?,memo=?,status='pending',verified_at=NULL,is_default=CASE WHEN ?=0 THEN 1 ELSE is_default END WHERE id=? AND merchant_id=?"
+      ).bind(label,memo,Number(activeCount?.n || 0),walletId,context.merchant.merchant_id).run();
     } else {
       await env.DB.prepare(
         "UPDATE merchant_wallets SET label=?,memo=? WHERE id=? AND merchant_id=?"
@@ -491,10 +496,14 @@ async function createMerchantWallet(request, env) {
       .bind(context.merchant.merchant_id).first();
     if (Number(count?.n || 0) >= 10) return json({ ok: false, error: "wallet_limit_reached" }, 409);
     walletId = crypto.randomUUID();
+    const isFirstWallet = Number(count?.n || 0) === 0;
+    if (isFirstWallet) {
+      await env.DB.prepare("UPDATE merchant_wallets SET is_default=0 WHERE merchant_id=?").bind(context.merchant.merchant_id).run();
+    }
     await env.DB.prepare(
       "INSERT INTO merchant_wallets(id,merchant_id,asset_symbol,network_code,address,label,memo,is_default,status) " +
       "VALUES(?,?,'GRAM','TON',?,?,?,?,'pending')"
-    ).bind(walletId,context.merchant.merchant_id,address,label,memo,Number(count?.n || 0) === 0 ? 1 : 0).run();
+    ).bind(walletId,context.merchant.merchant_id,address,label,memo,isFirstWallet ? 1 : 0).run();
   }
   const wallet = await env.DB.prepare(
     "SELECT id,address,label,memo,is_default,status,verified_at,created_at FROM merchant_wallets WHERE id=? LIMIT 1"
@@ -623,7 +632,7 @@ async function createMerchantInvoice(request, env) {
   }
   const readiness = integrationReadiness(env);
   if (!readiness.can_accept_payments) {
-    return json({ ok: false, error: "live_settlement_pipeline_not_ready", missing: readiness.missing }, 503);
+    return json({ ok: false, error: "live_settlement_pipeline_not_ready", missing: readiness.missing.map((item) => item.replace(/^blupal_/, "payment_")) }, 503);
   }
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
@@ -792,7 +801,7 @@ async function refreshMerchantInvoice(request, env, invoiceId) {
   if (!invoice.blupal_invoice_id) return json({ ok: false, error: "provider_invoice_not_available", status: invoice.status }, 409);
   let providerStatus;
   try { providerStatus = await getBlupalInvoice(env,invoice.blupal_invoice_id); }
-  catch (error) { return json({ ok: false, error: String(error?.code || "blupal_status_unavailable") }, 502); }
+  catch (error) { return json({ ok: false, error: String(error?.code || "payment_status_unavailable").replace(/^blupal_/, "payment_") }, 502); }
   const result = await reconcileBlupalInvoice(env,invoice,providerStatus);
   const refreshed = await env.DB.prepare("SELECT * FROM invoices WHERE id=? LIMIT 1").bind(invoice.id).first();
   return json({ ok: true, result, invoice: safeInvoiceView(refreshed) });
