@@ -810,7 +810,7 @@ async function route(request, env) {
   if (method === "POST" && path === "/api/v1/merchant/invoices") {
     return await createMerchantInvoice(request, env);
   }
-  const merchantInvoiceRefreshMatch = path.match(/^\\/api\\/v1\\/merchant\\/invoices\\/([a-f0-9-]+)\\/refresh$/i);
+  const merchantInvoiceRefreshMatch = path.match(/^\/api\/v1\/merchant\/invoices\/([a-f0-9-]+)\/refresh$/i);
   if (method === "POST" && merchantInvoiceRefreshMatch) {
     return await refreshMerchantInvoice(request, env, merchantInvoiceRefreshMatch[1]);
   }
