@@ -1,19 +1,19 @@
 import { APP_HTML } from "./ui.js";
 import { CHECKOUT_HTML } from "./checkout.js";
 import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } from "./ton-address.js";
-import { getGramMarketQuote, bitpinCredentialStatus, testBitpinPrivateConnection } from "./bitpin.js";
+import { getGramMarketQuote } from "./bitpin.js";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
-import { isValidTelegramBotToken, classifyTonRpcFailure, classifyBitpinPrivateFailure } from "./integration-helpers.js";
+import { isValidTelegramBotToken, classifyTonRpcFailure, classifyFetchFailure } from "./integration-helpers.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 24 * 60 * 60;
 
 
 const INTEGRATION_CONFIG_SETTING_KEY = "integration_config_v1";
-const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","BITPIN_API_KEY","BITPIN_SECRET_KEY","TON_TREASURY_PRIVATE_KEY","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
-const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"];
-const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"]);
+const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","TON_TREASURY_PRIVATE_KEY","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
+const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","TON_LIVE_PAYOUTS_ENABLED"];
+const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","TON_LIVE_PAYOUTS_ENABLED"]);
 function integrationBase64Encode(bytes){let binary="";for(let i=0;i<bytes.length;i+=1)binary+=String.fromCharCode(bytes[i]);return btoa(binary);}
 function integrationBase64Decode(value){const binary=atob(String(value||""));return Uint8Array.from(binary,character=>character.charCodeAt(0));}
 async function integrationConfigCryptoKey(env,usages){
@@ -724,7 +724,7 @@ async function merchantInvoiceList(request, env) {
     "FROM invoices WHERE merchant_id=? ORDER BY created_at DESC LIMIT 100"
   ).bind(context.merchant.merchant_id).all();
   const readiness = integrationReadiness(env);
-  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_accept_payments });
+  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_create_invoices });
 }
 async function createMerchantInvoice(request, env) {
   const context = await merchantContext(request, env);
@@ -733,8 +733,8 @@ async function createMerchantInvoice(request, env) {
     return json({ ok: false, error: "invoice_create_permission_required" }, 403);
   }
   const readiness = integrationReadiness(env);
-  if (!readiness.can_accept_payments) {
-    return json({ ok: false, error: "live_settlement_pipeline_not_ready", missing: readiness.missing.map((item) => item.replace(/^blupal_/, "payment_")) }, 503);
+  if (!readiness.can_create_invoices) {
+    return json({ ok: false, error: "blupal_invoice_creation_not_ready", missing: readiness.missing.filter((item) => ["blupal_live_api_key","blupal_live_payments_switch","bitpin_market_api_base","bitpin_market_symbol"].includes(item)) }, 503);
   }
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
@@ -773,10 +773,8 @@ async function createMerchantInvoice(request, env) {
     return json({ ok: false, error: "bitpin_market_currency_not_supported" }, 503);
   }
   let referencePriceMicro;
-  let topAskDepthNano;
   try {
     referencePriceMicro = parseDecimalScaled(market.buy_price, 5, true);
-    topAskDepthNano = parseDecimalScaled(market.buy_depth, 9);
   } catch {
     return json({ ok: false, error: "bitpin_market_quote_invalid" }, 503);
   }
@@ -789,9 +787,6 @@ async function createMerchantInvoice(request, env) {
   const lockedPriceMicro = ceilDiv(referencePriceMicro * (1000000n + BigInt(spreadPpm)), 1000000n);
   const gramNano = (netAmount * 1000000000000000n) / lockedPriceMicro;
   if (gramNano <= 0n || gramNano > BigInt(Number.MAX_SAFE_INTEGER)) return json({ ok: false, error: "invoice_gram_amount_out_of_range" }, 400);
-  if (gramNano > topAskDepthNano) {
-    return json({ ok: false, error: "bitpin_top_ask_depth_insufficient", available_gram_nano: topAskDepthNano.toString() }, 409);
-  }
   const now = new Date();
   const quotedAt = now.toISOString();
   const quoteExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
@@ -946,39 +941,73 @@ function integrationReadiness(env) {
     ((bankProvider === "zibal" && env.ZIBAL_ACCESS_TOKEN && env.ZIBAL_ACCOUNT_NUMBER) ||
      (bankProvider !== "zibal" && env.BANK_API_BASE && env.BANK_API_TOKEN && env.BANK_ACCOUNT_ID))
   );
-  let bitpin;
-  try { bitpin = bitpinCredentialStatus(env); }
-  catch { bitpin = { configured: Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY), api_base_valid: false, market_symbol: String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT") }; }
+  let marketSymbol = String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT").trim().toUpperCase().replace("/", "_");
+  let bitpinApiBaseValid = true;
+  try {
+    const base = new URL(String(env.BITPIN_API_BASE || "https://api.bitpin.org"));
+    bitpinApiBaseValid = base.protocol === "https:" &&
+      ["api.bitpin.org", "api.bitpin.ir", "api.bitpin.market"].includes(base.hostname);
+  } catch { bitpinApiBaseValid = false; }
   const blupal = blupalCredentialStatus(env);
   const blupalLiveSwitch = String(env.BLUPAL_LIVE_PAYMENTS_ENABLED || "").toLowerCase() === "true";
+  const canCreateInvoices = blupal.configured && blupalLiveSwitch && bitpinApiBaseValid &&
+    /^[A-Z0-9]+_[A-Z0-9]+$/.test(marketSymbol);
   let treasuryAddressValid = false;
-  if (env.TON_TREASURY_ADDRESS) { try { normalizeTonWalletAddress(env.TON_TREASURY_ADDRESS); treasuryAddressValid = true; } catch {} }
+  if (env.TON_TREASURY_ADDRESS) {
+    try { normalizeTonWalletAddress(env.TON_TREASURY_ADDRESS); treasuryAddressValid = true; } catch {}
+  }
   const treasuryRpcConfigured = Boolean(String(env.TON_RPC_URL || DEFAULT_TON_RPC_URL).trim());
   const treasuryPrivateKeyPresent = Boolean(String(env.TON_TREASURY_PRIVATE_KEY || "").trim());
   const treasuryCredentialsPresent = Boolean(treasuryAddressValid && treasuryPrivateKeyPresent && treasuryRpcConfigured);
   const liveSwitch = String(env.LIVE_OPERATIONS_ENABLED || "").toLowerCase() === "true";
-  const bitpinTradingAdapterImplemented = false;
   const tonPayoutAdapterImplemented = false;
-  const bitpinTradingReady = bitpinTradingAdapterImplemented && Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY) && String(env.BITPIN_LIVE_TRADING_ENABLED || "").toLowerCase() === "true";
-  const tonPayoutReady = tonPayoutAdapterImplemented && treasuryCredentialsPresent && String(env.TON_LIVE_PAYOUTS_ENABLED || "").toLowerCase() === "true";
-  const canAcceptPayments = blupal.configured && blupalLiveSwitch && liveSwitch && bitpinTradingReady && tonPayoutReady;
+  const tonPayoutReady = tonPayoutAdapterImplemented && treasuryCredentialsPresent &&
+    String(env.TON_LIVE_PAYOUTS_ENABLED || "").toLowerCase() === "true" && liveSwitch;
   return {
-    mode: canAcceptPayments ? "production" : "production_setup_pending",
-    live_operations_enabled: canAcceptPayments,
-    can_accept_payments: canAcceptPayments,
-    payment_gateway: { provider: "blupal", configured: blupal.configured, live_switch_enabled: blupalLiveSwitch, invoice_adapter_implemented: true },
+    mode: "production_setup_pending",
+    live_operations_enabled: false,
+    can_accept_payments: canCreateInvoices,
+    can_create_invoices: canCreateInvoices,
+    settlement_automation_ready: tonPayoutReady,
+    payment_gateway: {
+      provider: "blupal",
+      configured: blupal.configured,
+      live_switch_enabled: blupalLiveSwitch,
+      invoice_adapter_implemented: true
+    },
     bank: { provider: bankProvider || null, credentials_present: bankCredentialsPresent, adapter_implemented: false, configured: false },
-    blupal: { ...blupal, live_switch_enabled: blupalLiveSwitch, can_create_invoices: canAcceptPayments },
-    bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, market_data_adapter_implemented: true, private_trading_adapter_implemented: bitpinTradingAdapterImplemented, private_trading_ready: bitpinTradingReady },
-    treasury: { credentials_present: treasuryCredentialsPresent, address_configured: Boolean(env.TON_TREASURY_ADDRESS), address_valid: treasuryAddressValid, rpc_configured: treasuryRpcConfigured, rpc_api_key_present: Boolean(env.TON_RPC_API_KEY), private_key_present: treasuryPrivateKeyPresent, adapter_implemented: tonPayoutAdapterImplemented, configured: tonPayoutReady, network: "TON", asset: "GRAM" },
+    blupal: { ...blupal, live_switch_enabled: blupalLiveSwitch, can_create_invoices: canCreateInvoices },
+    bitpin: {
+      api_base_valid: bitpinApiBaseValid,
+      market_symbol: marketSymbol,
+      market_data_adapter_implemented: true,
+      market_data_only: true,
+      private_trading_adapter_implemented: false,
+      private_trading_ready: false
+    },
+    treasury: {
+      credentials_present: treasuryCredentialsPresent,
+      address_configured: Boolean(env.TON_TREASURY_ADDRESS),
+      address_valid: treasuryAddressValid,
+      rpc_configured: treasuryRpcConfigured,
+      rpc_api_key_present: Boolean(env.TON_RPC_API_KEY),
+      private_key_present: treasuryPrivateKeyPresent,
+      adapter_implemented: tonPayoutAdapterImplemented,
+      configured: tonPayoutReady,
+      network: "TON",
+      asset: "GRAM"
+    },
     live_switch_enabled: liveSwitch,
     missing: [
       ...(!blupal.configured ? ["blupal_live_api_key"] : []),
       ...(!blupalLiveSwitch ? ["blupal_live_payments_switch"] : []),
-      ...(!bitpinTradingAdapterImplemented ? ["bitpin_private_trading_adapter"] : []),
-      ...(!bitpin.configured ? ["bitpin_api_credentials"] : []),
-      ...(!tonPayoutAdapterImplemented ? ["ton_payout_signing_adapter"] : []),
-      ...(!treasuryCredentialsPresent ? ["ton_treasury_credentials"] : []),
+      ...(!bitpinApiBaseValid ? ["bitpin_market_api_base"] : []),
+      ...(!/^[A-Z0-9]+_[A-Z0-9]+$/.test(marketSymbol) ? ["bitpin_market_symbol"] : []),
+      "ton_deposit_monitor_adapter",
+      "ton_payout_signing_adapter",
+      ...(!treasuryAddressValid ? ["ton_treasury_address"] : []),
+      ...(!treasuryPrivateKeyPresent ? ["ton_treasury_signer"] : []),
+      ...(!treasuryRpcConfigured ? ["ton_rpc_endpoint"] : []),
       ...(!liveSwitch ? ["live_operations_switch"] : [])
     ]
   };
@@ -1010,38 +1039,26 @@ async function adminTestIntegration(request, env) {
   const provider = String(body?.provider || "").trim().toLowerCase();
 
   if (provider === "bitpin") {
-    let marketData = null;
-    let marketError = null;
-    try { marketData = await getGramMarketQuote(env); }
-    catch (error) { marketError = error; }
-
-    let privateResult = null;
-    let privateError = null;
-    try { privateResult = await testBitpinPrivateConnection(env, marketData?.api_base || null); }
-    catch (error) { privateError = error; }
-
-    if (!privateError) {
+    try {
+      const marketData = await getGramMarketQuote(env);
       return json({
-        ok: true, provider, status: "connected",
-        api_base: privateResult.api_base,
-        private_api: { authenticated: true, wallet_count: privateResult.wallet_count },
-        market_data: marketData,
-        market_error: marketError ? String(marketError?.message || "bitpin_market_unavailable").slice(0, 100) : null,
-        private_trading_adapter_implemented: false
+        ok: true,
+        provider,
+        status: "connected",
+        market_data_only: true,
+        market_data: marketData
       });
+    } catch (error) {
+      const code = String(error?.message || "bitpin_market_unavailable").slice(0, 100);
+      console.warn("GRAM_PAY_BITPIN_MARKET_UNAVAILABLE", code);
+      return json({
+        ok: false,
+        provider,
+        status: "unreachable",
+        market_data_only: true,
+        error: code
+      }, 502);
     }
-    const code = String(privateError?.message || "bitpin_private_api_unavailable").slice(0, 100);
-    console.warn("GRAM_PAY_BITPIN_PRIVATE_UNAVAILABLE", code);
-    if (marketError) console.warn("GRAM_PAY_BITPIN_MARKET_UNAVAILABLE", String(marketError?.message || "bitpin_market_unavailable").slice(0, 100));
-    const status = classifyBitpinPrivateFailure(code);
-    const httpStatus = status === "credentials_missing" ? 409 : status === "authentication_failed" ? 401 : status === "rate_limited" ? 429 : 502;
-    return json({
-      ok: false, provider, status, error: code,
-      api_base: marketData?.api_base || null,
-      market_data: marketData,
-      market_error: marketError ? String(marketError?.message || "bitpin_market_unavailable").slice(0, 100) : null,
-      private_trading_adapter_implemented: false
-    }, httpStatus);
   }
 
   if (provider === "ton") {
@@ -1155,7 +1172,7 @@ async function route(request, env) {
       ok: true, product: "GRAM PAY", asset_symbol: "GRAM", network_code: "TON",
       languages: ["fa", "en"], themes: ["light", "dark"], settlement_interval_minutes: 60,
       operating_mode: readiness.mode,
-      features: { market_data: true, invoices: readiness.can_accept_payments, bank_verification: false, live_exchange_orders: false, withdrawals: false }
+      features: { market_data: true, invoices: readiness.can_create_invoices, api_keys: true, webhooks: true, bank_verification: false, live_exchange_orders: false, withdrawals: false }
     });
   }
   const publicInvoiceMatch = path.match(/^\/api\/v1\/public\/invoices\/([a-f0-9]{32})$/i);
