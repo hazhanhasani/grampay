@@ -1,6 +1,6 @@
 import { APP_HTML } from "../src/ui.js";
 
-const inlineScripts = [...APP_HTML.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)];
+const inlineScripts = [...APP_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 if (inlineScripts.length !== 1) {
   throw new Error("Expected exactly one inline application script.");
 }
