@@ -13,6 +13,7 @@
 
 ## Repository
 - `worker/src/index.js` — Cloudflare Worker API
+- `worker/src/ui.js` — custom Persian/English Telegram Mini App
 - `cloudflare/migrations/0001_initial.sql` — D1 schema baseline
 - `docs/ARCHITECTURE.md` — architecture and security invariants
 - `docs/API.md` — initial API contract
