@@ -2,7 +2,7 @@ import { APP_HTML } from "./ui.js";
 import { CHECKOUT_HTML } from "./checkout.js";
 import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } from "./ton-address.js";
 import { getGramMarketQuote, bitpinCredentialStatus, testBitpinPrivateConnection } from "./bitpin.js";
-import { testTonRpcConnection } from "./ton-rpc.js";
+import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
@@ -45,7 +45,7 @@ async function withRuntimeIntegrationConfig(env){
  return runtimeEnv;
 }
 function integrationConfigSnapshot(env){
- const config={};for(const field of INTEGRATION_PLAIN_FIELDS)config[field]=INTEGRATION_BOOLEAN_FIELDS.has(field)?String(env[field]||"").toLowerCase()==="true":String(env[field]||"");
+ const config={};for(const field of INTEGRATION_PLAIN_FIELDS){const raw=env[field]||(field==="TON_RPC_URL"?DEFAULT_TON_RPC_URL:"");config[field]=INTEGRATION_BOOLEAN_FIELDS.has(field)?String(raw||"").toLowerCase()==="true":String(raw||"");}
  const secrets={};for(const field of INTEGRATION_SECRET_FIELDS)secrets[field]=Boolean(String(env[field]||"").trim());
  return {config,secrets};
 }
@@ -951,7 +951,7 @@ function integrationReadiness(env) {
   const blupalLiveSwitch = String(env.BLUPAL_LIVE_PAYMENTS_ENABLED || "").toLowerCase() === "true";
   let treasuryAddressValid = false;
   if (env.TON_TREASURY_ADDRESS) { try { normalizeTonWalletAddress(env.TON_TREASURY_ADDRESS); treasuryAddressValid = true; } catch {} }
-  const treasuryRpcConfigured = Boolean(String(env.TON_RPC_URL || "").trim());
+  const treasuryRpcConfigured = Boolean(String(env.TON_RPC_URL || DEFAULT_TON_RPC_URL).trim());
   const treasuryPrivateKeyPresent = Boolean(String(env.TON_TREASURY_PRIVATE_KEY || "").trim());
   const treasuryCredentialsPresent = Boolean(treasuryAddressValid && treasuryPrivateKeyPresent && treasuryRpcConfigured);
   const liveSwitch = String(env.LIVE_OPERATIONS_ENABLED || "").toLowerCase() === "true";
@@ -1008,30 +1008,36 @@ async function adminTestIntegration(request, env) {
   const provider = String(body?.provider || "").trim().toLowerCase();
 
   if (provider === "bitpin") {
-    const [privateResult, marketResult] = await Promise.allSettled([
-      testBitpinPrivateConnection(env),
-      getGramMarketQuote(env)
-    ]);
-    const quote = marketResult.status === "fulfilled" ? marketResult.value : null;
-    const marketData = quote ? {
-      symbol: quote.symbol, buy_price: quote.buy_price, sell_price: quote.sell_price,
-      quote_currency: quote.quote_currency, observed_at: quote.observed_at
-    } : null;
-    if (privateResult.status === "fulfilled") {
+    let marketData = null;
+    let marketError = null;
+    try { marketData = await getGramMarketQuote(env); }
+    catch (error) { marketError = error; }
+
+    let privateResult = null;
+    let privateError = null;
+    try { privateResult = await testBitpinPrivateConnection(env, marketData?.api_base || null); }
+    catch (error) { privateError = error; }
+
+    if (!privateError) {
       return json({
         ok: true, provider, status: "connected",
-        private_api: { authenticated: true, wallet_count: privateResult.value.wallet_count },
+        api_base: privateResult.api_base,
+        private_api: { authenticated: true, wallet_count: privateResult.wallet_count },
         market_data: marketData,
+        market_error: marketError ? String(marketError?.message || "bitpin_market_unavailable").slice(0, 100) : null,
         private_trading_adapter_implemented: false
       });
     }
-    const code = String(privateResult.reason?.message || "bitpin_private_api_unavailable").slice(0, 100);
+    const code = String(privateError?.message || "bitpin_private_api_unavailable").slice(0, 100);
     const status = code === "bitpin_credentials_missing" ? "credentials_missing"
       : /http_(401|403)/.test(code) ? "authentication_failed"
       : /http_429/.test(code) ? "rate_limited" : "unreachable";
     const httpStatus = status === "credentials_missing" ? 409 : status === "authentication_failed" ? 401 : status === "rate_limited" ? 429 : 502;
     return json({
-      ok: false, provider, status, error: code, market_data: marketData,
+      ok: false, provider, status, error: code,
+      api_base: marketData?.api_base || null,
+      market_data: marketData,
+      market_error: marketError ? String(marketError?.message || "bitpin_market_unavailable").slice(0, 100) : null,
       private_trading_adapter_implemented: false
     }, httpStatus);
   }
