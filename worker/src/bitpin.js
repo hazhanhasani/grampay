@@ -45,25 +45,6 @@ async function getJson(url) {
   return unwrap(payload);
 }
 
-async function findReachableBitpinApiBase(env) {
-  let lastNetworkError = null;
-  for (const base of baseUrlCandidates(env)) {
-    try {
-      const payload = await getJson(base + "/api/v1/mkt/markets/");
-      const markets = Array.isArray(payload) ? payload : Array.isArray(payload?.results) ? payload.results : null;
-      if (!markets) throw new Error("bitpin_market_invalid_response");
-      return base;
-    } catch (error) {
-      if (String(error?.message || "").startsWith("bitpin_network_unavailable")) {
-        lastNetworkError = error;
-        continue;
-      }
-      throw error;
-    }
-  }
-  throw lastNetworkError || new Error("bitpin_network_unavailable");
-}
-
 function validLevel(level) {
   if (!Array.isArray(level) || level.length < 2) return false;
   const price = String(level[0] ?? "");
@@ -115,66 +96,4 @@ export async function getGramMarketQuote(env) {
     }
   }
   throw lastNetworkError || new Error("bitpin_network_unavailable");
-}
-export function bitpinCredentialStatus(env) {
-  return {
-    configured: Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY),
-    api_base: baseUrl(env),
-    market_symbol: String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT").trim().toUpperCase().replace("/", "_")
-  };
-}
-
-
-async function privateJson(url, options = {}) {
-  let response;
-  try {
-    response = await fetch(url, {
-      ...options,
-      redirect: "error",
-      signal: AbortSignal.timeout(8000)
-    });
-  } catch (error) {
-    const reason = classifyFetchFailure(error);
-    let host = "unknown";
-    try { host = new URL(url).hostname; } catch {}
-    console.warn("GRAM_PAY_BITPIN_PRIVATE_FETCH_FAILURE", host, reason);
-    throw new Error("bitpin_network_unavailable:" + reason + ":" + host);
-  }
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    const prefix = options.method === "POST" ? "bitpin_auth_http_" : "bitpin_wallet_http_";
-    throw new Error(prefix + response.status);
-  }
-  return unwrap(payload);
-}
-
-export async function testBitpinPrivateConnection(env, apiBaseOverride = null) {
-  const apiKey = String(env.BITPIN_API_KEY || "").trim();
-  const secretKey = String(env.BITPIN_SECRET_KEY || "").trim();
-  if (!apiKey || !secretKey) throw new Error("bitpin_credentials_missing");
-
-  const base = apiBaseOverride
-    ? baseUrl(Object.assign(Object.create(env), { BITPIN_API_BASE: apiBaseOverride }))
-    : await findReachableBitpinApiBase(env);
-  const tokens = await privateJson(base + "/api/v1/usr/authenticate/", {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify({ api_key: apiKey, secret_key: secretKey })
-  });
-  const accessToken = String(tokens?.access || "").trim();
-  if (!accessToken) throw new Error("bitpin_auth_invalid_response");
-
-  const wallets = await privateJson(base + "/api/v1/wlt/wallets/", {
-    method: "GET",
-    headers: { accept: "application/json", Authorization: "Bearer " + accessToken }
-  });
-  const rows = Array.isArray(wallets) ? wallets : Array.isArray(wallets?.results) ? wallets.results : null;
-  if (!rows) throw new Error("bitpin_wallet_invalid_response");
-
-  return {
-    authenticated: true,
-    api_base: base,
-    wallet_count: rows.length,
-    checked_at: new Date().toISOString()
-  };
 }

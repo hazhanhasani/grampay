@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection, tonCenterMasterchainUrl } from "../src/ton-rpc.js";
-import { classifyBitpinPrivateFailure, classifyFetchFailure, classifyTonRpcFailure, isValidTelegramBotToken } from "../src/integration-helpers.js";
+import { classifyFetchFailure, classifyTonRpcFailure, isValidTelegramBotToken } from "../src/integration-helpers.js";
 
 assert.equal(isValidTelegramBotToken("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), true);
 assert.equal(isValidTelegramBotToken("1234:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), false);
@@ -10,12 +10,6 @@ assert.equal(classifyTonRpcFailure("ton_rpc_auth_failed"), "authentication_faile
 assert.equal(classifyTonRpcFailure("ton_rpc_rate_limited"), "rate_limited");
 assert.equal(classifyTonRpcFailure("ton_rpc_network_forbidden"), "network_forbidden");
 assert.equal(classifyTonRpcFailure("unexpected_error"), "unreachable");
-assert.equal(classifyBitpinPrivateFailure("bitpin_credentials_missing"), "credentials_missing");
-assert.equal(classifyBitpinPrivateFailure("bitpin_auth_http_401"), "authentication_failed");
-assert.equal(classifyBitpinPrivateFailure("bitpin_auth_http_403"), "authentication_failed");
-assert.equal(classifyBitpinPrivateFailure("bitpin_auth_http_406"), "authentication_failed");
-assert.equal(classifyBitpinPrivateFailure("bitpin_auth_http_429"), "rate_limited");
-assert.equal(classifyBitpinPrivateFailure("unexpected_error"), "unreachable");
 assert.equal(classifyFetchFailure({ name: "TimeoutError" }), "timeout");
 assert.equal(classifyFetchFailure({ name: "TypeError", message: "redirect mode is error" }), "redirect_blocked");
 assert.equal(classifyFetchFailure({ name: "TypeError", message: "fetch failed", cause: { code: "ENOTFOUND" } }), "dns_failure");

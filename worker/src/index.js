@@ -1,19 +1,19 @@
 import { APP_HTML } from "./ui.js";
 import { CHECKOUT_HTML } from "./checkout.js";
 import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } from "./ton-address.js";
-import { getGramMarketQuote, bitpinCredentialStatus, testBitpinPrivateConnection } from "./bitpin.js";
+import { getGramMarketQuote } from "./bitpin.js";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
-import { isValidTelegramBotToken, classifyTonRpcFailure, classifyBitpinPrivateFailure } from "./integration-helpers.js";
+import { isValidTelegramBotToken, classifyTonRpcFailure } from "./integration-helpers.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 24 * 60 * 60;
 
 
 const INTEGRATION_CONFIG_SETTING_KEY = "integration_config_v1";
-const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","BITPIN_API_KEY","BITPIN_SECRET_KEY","TON_TREASURY_PRIVATE_KEY","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
-const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"];
-const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"]);
+const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","TON_TREASURY_PRIVATE_KEY","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
+const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","TON_LIVE_PAYOUTS_ENABLED"];
+const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","TON_LIVE_PAYOUTS_ENABLED"]);
 function integrationBase64Encode(bytes){let binary="";for(let i=0;i<bytes.length;i+=1)binary+=String.fromCharCode(bytes[i]);return btoa(binary);}
 function integrationBase64Decode(value){const binary=atob(String(value||""));return Uint8Array.from(binary,character=>character.charCodeAt(0));}
 async function integrationConfigCryptoKey(env,usages){
@@ -42,7 +42,14 @@ async function writeStoredIntegrationConfig(env,config){
 }
 async function withRuntimeIntegrationConfig(env){
  const runtimeEnv=Object.create(env);
- Object.assign(runtimeEnv,await readStoredIntegrationConfig(env));
+ const config=await readStoredIntegrationConfig(env);
+ let removedLegacyBitpinCredentials=false;
+ for(const field of ["BITPIN_API_KEY","BITPIN_SECRET_KEY","BITPIN_LIVE_TRADING_ENABLED"]){
+  if(Object.prototype.hasOwnProperty.call(config,field)){delete config[field];removedLegacyBitpinCredentials=true;}
+  runtimeEnv[field]="";
+ }
+ if(removedLegacyBitpinCredentials)await writeStoredIntegrationConfig(env,config);
+ Object.assign(runtimeEnv,config);
  return runtimeEnv;
 }
 function integrationConfigSnapshot(env){
@@ -400,19 +407,65 @@ async function telegramWebhook(request, env) {
   try {
     const message = update.message;
     const text = String(message && message.text || "").trim();
-    const command = text.split(" ")[0].split("@")[0].toLowerCase();
-    if (message && message.chat && message.chat.id && message.chat.type === "private" && (command === "/start" || command === "/help")) {
-      const appUrl = new URL("/", request.url).toString();
-      const isStart = command === "/start";
+    const command = text.split(/\s+/)[0].split("@")[0].toLowerCase();
+    const startPayload = text.split(/\s+/)[1] || "";
+    if (message && message.chat && message.chat.id && message.chat.type === "private") {
+      const pageForCommand = {
+        "/invoice": "invoices",
+        "/wallet": "wallet",
+        "/api": "developers",
+        "invoice": "invoices",
+        "wallet": "wallet",
+        "api": "developers",
+        "invoices": "invoices",
+        "developers": "developers"
+      };
+      const page = pageForCommand[command] || (command === "/start" ? pageForCommand[startPayload.toLowerCase()] : null) || "dashboard";
+      const appUrl = new URL("/", request.url);
+      appUrl.searchParams.set("page", page);
+      const openButton = { inline_keyboard: [[{ text: "🚀 ورود به GRAM PAY", web_app: { url: appUrl.toString() } }]] };
+      let replyText = "";
+      if (command === "/start") {
+        replyText = "به GRAM PAY خوش آمدید 💎\n\nدرگاه پرداخت و زیرساخت مدیریت دارایی GRAM. برای ورود امن به پنل، دکمه زیر را بزنید.";
+      } else if (command === "/help") {
+        replyText = "راهنمای GRAM PAY 💎\n\n/start — ورود به سامانه\n/status — وضعیت حساب و پذیرندگی\n/invoice — ایجاد و پیگیری فاکتور\n/wallet — مدیریت کیف پول TON\n/api — کلیدهای API و وب‌هوک‌ها";
+      } else if (command === "/status") {
+        const telegramId = String(message.from?.id || message.chat.id);
+        const user = await env.DB.prepare(
+          "SELECT id,role,status FROM app_users WHERE telegram_id=? LIMIT 1"
+        ).bind(telegramId).first();
+        if (!user || user.status !== "active") {
+          replyText = "حساب شما هنوز در GRAM PAY ثبت یا فعال نشده است. ابتدا از دکمه زیر وارد Mini App شوید.";
+        } else if (user.role === "admin") {
+          replyText = "وضعیت حساب: مدیر سامانه فعال است.\nهسته GRAM PAY و پنل مدیریت در دسترس هستند.";
+        } else if (user.role === "merchant") {
+          replyText = "وضعیت حساب: پذیرندگی فعال است.\nبرای مشاهده فاکتورها، کیف پول و API از پنل GRAM PAY استفاده کنید.";
+        } else {
+          const application = await env.DB.prepare(
+            "SELECT status FROM merchant_applications WHERE user_id=? ORDER BY created_at DESC LIMIT 1"
+          ).bind(user.id).first();
+          const statusText = application?.status === "pending" ? "درخواست پذیرندگی در انتظار بررسی مدیر است."
+            : application?.status === "rejected" ? "درخواست قبلی رد شده است؛ می‌توانید از داخل Mini App آن را اصلاح و دوباره ارسال کنید."
+            : "هنوز درخواست پذیرندگی ثبت نشده است.";
+          replyText = "وضعیت حساب: فعال\n" + statusText;
+        }
+      } else if (page !== "dashboard") {
+        const titles = { invoices: "فاکتورها و پرداخت‌ها", wallet: "کیف پول TON", developers: "مرکز توسعه‌دهندگان" };
+        replyText = "برای ورود مستقیم به بخش «" + titles[page] + "» دکمه زیر را بزنید.";
+      } else {
+        replyText = "دستور را نشناختم. برای مشاهده راهنما از /help استفاده کنید.";
+      }
       await telegramApi(env, "sendMessage", {
         chat_id: message.chat.id,
-        text: isStart
-          ? "به GRAM PAY خوش آمدید 💎\n\nدرگاه هوشمند پرداخت و مدیریت تراکنش‌ها. برای ورود به پنل، دکمه زیر را بزنید."
-          : "برای ورود به پنل GRAM PAY از دکمه زیر استفاده کنید. در صورت نیاز، راهنمای سامانه از داخل پنل در دسترس است.",
-        reply_markup: {
-          inline_keyboard: [[{ text: "🚀 ورود به GRAM PAY", web_app: { url: appUrl } }]]
-        },
+        text: replyText,
+        reply_markup: openButton,
         disable_web_page_preview: true
+      });
+    }
+    if (update.callback_query?.id) {
+      await telegramApi(env, "answerCallbackQuery", {
+        callback_query_id: update.callback_query.id,
+        text: "GRAM PAY"
       });
     }
     return json({ ok: true });
@@ -422,7 +475,6 @@ async function telegramWebhook(request, env) {
     return json({ ok: false, error: "telegram_update_handling_failed" }, 502);
   }
 }
-
 async function telegramApi(env, method, payload) {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("telegram_bot_token_missing");
   const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, {
@@ -498,8 +550,12 @@ async function adminConfigureTelegram(request, env) {
     });
     await telegramApi(env, "setMyCommands", {
       commands: [
-        { command: "start", description: "Open GRAM PAY" },
-        { command: "help", description: "GRAM PAY help" }
+        { command: "start", description: "Open GRAM PAY Mini App" },
+        { command: "help", description: "Show GRAM PAY commands" },
+        { command: "status", description: "Check account status" },
+        { command: "invoice", description: "Open invoices and payments" },
+        { command: "wallet", description: "Open TON wallet settings" },
+        { command: "api", description: "Open API keys and webhooks" }
       ]
     });
     const info = await telegramApi(env, "getWebhookInfo");
@@ -546,7 +602,7 @@ function safeWalletView(row) {
   };
 }
 async function merchantWalletList(request, env) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "wallets:read");
   if (context.response) return context.response;
   const result = await env.DB.prepare(
     "SELECT id,address,label,memo,is_default,status,verified_at,created_at FROM merchant_wallets " +
@@ -555,9 +611,9 @@ async function merchantWalletList(request, env) {
   return json({ ok: true, wallets: (result.results || []).map(safeWalletView) });
 }
 async function createMerchantWallet(request, env) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "wallets:write");
   if (context.response) return context.response;
-  if (!["owner", "admin"].includes(context.merchant.member_role)) {
+  if (!context.apiKey && !["owner", "admin"].includes(context.merchant.member_role)) {
     return json({ ok: false, error: "wallet_manage_permission_required" }, 403);
   }
   let body;
@@ -619,8 +675,10 @@ async function createMerchantWallet(request, env) {
 async function publicInvoiceDetails(env, token) {
   const invoice = await env.DB.prepare(
     "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.quote_expires_at," +
-    "i.blupal_card_number,i.blupal_final_amount_irr,i.created_at,m.display_name AS merchant_name " +
-    "FROM invoices i JOIN merchants m ON m.id=i.merchant_id WHERE i.public_token=? AND i.payment_provider='blupal' LIMIT 1"
+    "i.blupal_card_number,i.blupal_final_amount_irr,i.payout_wallet_address,i.payout_wallet_memo,i.created_at," +
+    "mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,m.display_name AS merchant_name " +
+    "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id " +
+    "WHERE i.public_token=? AND i.payment_provider='blupal' LIMIT 1"
   ).bind(token).first();
   if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
   const now = Date.now();
@@ -644,6 +702,9 @@ async function publicInvoiceDetails(env, token) {
       network_code: invoice.network_code,
       gram_amount_nano: invoice.gram_amount_nano,
       status,
+      gram_delivery_status: invoice.status === "completed" ? "sent" : invoice.status === "bank_confirmed" ? "manual_pending" : "not_paid",
+      payout_tx_hash: invoice.payout_tx_hash || null,
+      payout_confirmed_at: invoice.payout_confirmed_at || null,
       payment_available: paymentAvailable,
       card_number: paymentAvailable ? invoice.blupal_card_number : null,
       final_amount_irr: paymentAvailable ? invoice.blupal_final_amount_irr : null,
@@ -699,42 +760,362 @@ function safeInvoiceView(row) {
     can_refresh: Boolean(row.blupal_invoice_id),
     card_number: row.blupal_card_number,
     final_amount_irr: row.blupal_final_amount_irr,
+    payout_wallet_address: row.payout_wallet_address || null,
+    payout_wallet_memo: row.payout_wallet_memo || null,
+    payout_tx_hash: row.payout_tx_hash || null,
+    payout_confirmed_at: row.payout_confirmed_at || null,
     paid_at: row.paid_at,
     created_at: row.created_at
   };
 }
-async function merchantContext(request, env) {
-  const user = await getSessionUser(request, env);
-  if (!user) return { response: json({ ok: false, error: "unauthorized" }, 401) };
-  if (user.role !== "merchant") return { response: json({ ok: false, error: "merchant_access_required" }, 403) };
-  const membership = await env.DB.prepare(
-    "SELECT m.id AS merchant_id,m.display_name,m.status AS merchant_status,m.default_fee_ppm,m.default_spread_ppm,m.min_invoice_toman,m.max_invoice_toman,mm.member_role " +
-    "FROM merchant_memberships mm JOIN merchants m ON m.id=mm.merchant_id " +
-    "WHERE mm.user_id=? AND mm.status='active' AND m.status='active' LIMIT 1"
-  ).bind(user.id).first();
-  if (!membership) return { response: json({ ok: false, error: "active_merchant_membership_required" }, 403) };
-  return { user, merchant: membership };
+async function merchantContext(request, env, requiredScope = null) {
+  const sessionUser = await getSessionUser(request, env);
+  if (sessionUser) {
+    if (sessionUser.role !== "merchant") return { response: json({ ok: false, error: "merchant_access_required" }, 403) };
+    const membership = await env.DB.prepare(
+      "SELECT m.id AS merchant_id,m.display_name,m.status AS merchant_status,m.default_fee_ppm,m.default_spread_ppm,m.min_invoice_toman,m.max_invoice_toman,mm.member_role " +
+      "FROM merchant_memberships mm JOIN merchants m ON m.id=mm.merchant_id " +
+      "WHERE mm.user_id=? AND mm.status='active' AND m.status='active' LIMIT 1"
+    ).bind(sessionUser.id).first();
+    if (!membership) return { response: json({ ok: false, error: "active_merchant_membership_required" }, 403) };
+    return { user: sessionUser, merchant: membership, apiKey: false };
+  }
+
+  const authorization = String(request.headers.get("Authorization") || "");
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
+  const apiKey = String(request.headers.get("X-API-Key") || (bearer.startsWith("gp_live_") ? bearer : "")).trim();
+  if (!/^gp_live_[a-f0-9]{64}$/.test(apiKey)) {
+    return { response: json({ ok: false, error: "unauthorized" }, 401) };
+  }
+  const now = new Date().toISOString();
+  const key = await env.DB.prepare(
+    "SELECT k.id AS api_key_id,k.merchant_id,k.scopes_json,k.created_by_user_id," +
+    "m.display_name,m.status AS merchant_status,m.default_fee_ppm,m.default_spread_ppm,m.min_invoice_toman,m.max_invoice_toman," +
+    "mm.member_role,u.telegram_id,u.username,u.first_name,u.last_name,u.language_code,u.role,u.status AS user_status " +
+    "FROM api_keys k JOIN merchants m ON m.id=k.merchant_id " +
+    "JOIN merchant_memberships mm ON mm.merchant_id=k.merchant_id AND mm.user_id=k.created_by_user_id " +
+    "JOIN app_users u ON u.id=k.created_by_user_id " +
+    "WHERE k.key_hash=? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>?) " +
+    "AND m.status='active' AND mm.status='active' AND u.status='active' LIMIT 1"
+  ).bind(await sha256(apiKey), now).first();
+  if (!key) return { response: json({ ok: false, error: "invalid_or_expired_api_key" }, 401) };
+  let scopes = [];
+  try { scopes = JSON.parse(key.scopes_json || "[]"); } catch {}
+  if (!Array.isArray(scopes)) scopes = [];
+  if (requiredScope && !scopes.includes(requiredScope)) {
+    return { response: json({ ok: false, error: "api_key_scope_forbidden", required_scope: requiredScope }, 403) };
+  }
+  await env.DB.prepare("UPDATE api_keys SET last_used_at=? WHERE id=? AND revoked_at IS NULL")
+    .bind(now, key.api_key_id).run();
+  const user = {
+    id: key.created_by_user_id,
+    telegram_id: key.telegram_id,
+    username: key.username,
+    first_name: key.first_name,
+    last_name: key.last_name,
+    language_code: key.language_code,
+    role: key.role,
+    status: key.user_status
+  };
+  return {
+    user,
+    apiKey: true,
+    scopes,
+    merchant: {
+      merchant_id: key.merchant_id,
+      display_name: key.display_name,
+      merchant_status: key.merchant_status,
+      default_fee_ppm: key.default_fee_ppm,
+      default_spread_ppm: key.default_spread_ppm,
+      min_invoice_toman: key.min_invoice_toman,
+      max_invoice_toman: key.max_invoice_toman,
+      member_role: key.member_role
+    }
+  };
 }
-async function merchantInvoiceList(request, env) {
+
+async function merchantManageContext(request, env) {
   const context = await merchantContext(request, env);
+  if (context.response) return context;
+  if (context.apiKey) return { response: json({ ok: false, error: "interactive_session_required" }, 403) };
+  if (!["owner", "admin"].includes(context.merchant.member_role)) {
+    return { response: json({ ok: false, error: "merchant_owner_permission_required" }, 403) };
+  }
+  return context;
+}
+
+const MERCHANT_API_SCOPES = ["invoices:read", "invoices:create", "wallets:read", "wallets:write"];
+const MERCHANT_WEBHOOK_EVENTS = ["invoice.created", "invoice.payment_confirmed", "invoice.payment_review", "invoice.expired", "invoice.gram_sent"];
+
+async function merchantApiKeyList(request, env) {
+  const context = await merchantManageContext(request, env);
   if (context.response) return context.response;
   const result = await env.DB.prepare(
-    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
-    "public_token,blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
-    "FROM invoices WHERE merchant_id=? ORDER BY created_at DESC LIMIT 100"
+    "SELECT id,label,key_prefix,scopes_json,last_used_at,expires_at,revoked_at,created_at " +
+    "FROM api_keys WHERE merchant_id=? ORDER BY created_at DESC LIMIT 50"
+  ).bind(context.merchant.merchant_id).all();
+  return json({ ok: true, api_keys: result.results || [] });
+}
+
+async function createMerchantApiKey(request, env) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const label = String(body?.label || "").trim().slice(0, 60);
+  if (label.length < 2) return json({ ok: false, error: "api_key_label_required" }, 400);
+  const scopes = Array.isArray(body?.scopes) ? Array.from(new Set(body.scopes.map(x => String(x)))) : ["invoices:read", "invoices:create"];
+  if (!scopes.length || scopes.some(scope => !MERCHANT_API_SCOPES.includes(scope))) {
+    return json({ ok: false, error: "invalid_api_key_scopes" }, 400);
+  }
+  const expiresInDays = Number(body?.expires_in_days ?? 90);
+  if (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 365) {
+    return json({ ok: false, error: "invalid_api_key_expiry" }, 400);
+  }
+  const now = new Date().toISOString();
+  const count = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM api_keys WHERE merchant_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)"
+  ).bind(context.merchant.merchant_id, now).first();
+  if (Number(count?.n || 0) >= 10) return json({ ok: false, error: "api_key_limit_reached" }, 409);
+  const secret = "gp_live_" + newToken();
+  const id = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + expiresInDays * 86400000).toISOString();
+  const prefix = secret.slice(0, 16);
+  await env.DB.prepare(
+    "INSERT INTO api_keys(id,merchant_id,label,key_prefix,key_hash,scopes_json,created_by_user_id,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+  ).bind(id, context.merchant.merchant_id, label, prefix, await sha256(secret), JSON.stringify(scopes), context.user.id, expiresAt, now).run();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_api_key_created", "api_key", id, JSON.stringify({ label, scopes, key_prefix: prefix, expires_at: expiresAt }), now).run();
+  return json({ ok: true, api_key: { id, label, key_prefix: prefix, scopes, expires_at: expiresAt, created_at: now }, secret }, 201);
+}
+
+async function revokeMerchantApiKey(request, env, keyId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const now = new Date().toISOString();
+  const result = await env.DB.prepare(
+    "UPDATE api_keys SET revoked_at=? WHERE id=? AND merchant_id=? AND revoked_at IS NULL"
+  ).bind(now, keyId, context.merchant.merchant_id).run();
+  if (!result.meta || result.meta.changes === 0) return json({ ok: false, error: "api_key_not_found_or_revoked" }, 404);
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_api_key_revoked", "api_key", keyId, "{}", now).run();
+  return json({ ok: true, revoked_at: now });
+}
+
+async function encryptWebhookSecret(env, secret) {
+  const key = await integrationConfigCryptoKey(env, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(secret));
+  return JSON.stringify({ version: 1, iv: integrationBase64Encode(iv), ciphertext: integrationBase64Encode(new Uint8Array(encrypted)) });
+}
+
+async function decryptWebhookSecret(env, envelopeValue) {
+  const envelope = JSON.parse(String(envelopeValue || "{}"));
+  if (!envelope || envelope.version !== 1 || !envelope.iv || !envelope.ciphertext) throw new Error("webhook_secret_envelope_invalid");
+  const key = await integrationConfigCryptoKey(env, ["decrypt"]);
+  const clear = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: integrationBase64Decode(envelope.iv) },
+    key,
+    integrationBase64Decode(envelope.ciphertext)
+  );
+  return new TextDecoder().decode(clear);
+}
+
+function normalizeWebhookUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > 2048) throw new Error("invalid_webhook_url");
+  let url;
+  try { url = new URL(raw); } catch { throw new Error("invalid_webhook_url"); }
+  const host = url.hostname.toLowerCase();
+  const isIpv4Literal = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash ||
+      (url.port && url.port !== "443") || isIpv4Literal || host.includes(":") ||
+      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      host.endsWith(".internal") || host.endsWith(".test") || !/^[a-z0-9.-]+$/.test(host)) {
+    throw new Error("invalid_webhook_url");
+  }
+  return url.toString();
+}
+
+async function merchantWebhookList(request, env) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const result = await env.DB.prepare(
+    "SELECT e.id,e.label,e.url,e.events_json,e.is_active,e.created_at,e.updated_at," +
+    "COUNT(d.id) AS delivery_count,SUM(CASE WHEN d.status='delivered' THEN 1 ELSE 0 END) AS delivered_count " +
+    "FROM webhook_endpoints e LEFT JOIN webhook_deliveries d ON d.endpoint_id=e.id " +
+    "WHERE e.merchant_id=? GROUP BY e.id ORDER BY e.created_at DESC LIMIT 50"
+  ).bind(context.merchant.merchant_id).all();
+  return json({ ok: true, webhooks: result.results || [] });
+}
+
+async function createMerchantWebhook(request, env) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const label = String(body?.label || "").trim().slice(0, 80);
+  if (label.length < 2) return json({ ok: false, error: "webhook_label_required" }, 400);
+  let url;
+  try { url = normalizeWebhookUrl(body?.url); } catch { return json({ ok: false, error: "invalid_webhook_url" }, 400); }
+  const events = Array.isArray(body?.events) ? Array.from(new Set(body.events.map(x => String(x)))) : [];
+  if (!events.length || events.some(event => !MERCHANT_WEBHOOK_EVENTS.includes(event))) {
+    return json({ ok: false, error: "invalid_webhook_events", allowed_events: MERCHANT_WEBHOOK_EVENTS }, 400);
+  }
+  const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM webhook_endpoints WHERE merchant_id=? AND is_active=1")
+    .bind(context.merchant.merchant_id).first();
+  if (Number(count?.n || 0) >= 10) return json({ ok: false, error: "webhook_limit_reached" }, 409);
+  const id = crypto.randomUUID();
+  const secret = "whsec_" + newToken();
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    "INSERT INTO webhook_endpoints(id,merchant_id,url,secret_hash,events_json,is_active,label,secret_ciphertext,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?,?,?)"
+  ).bind(id, context.merchant.merchant_id, url, await sha256(secret), JSON.stringify(events), label, await encryptWebhookSecret(env, secret), now, now).run();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_webhook_created", "webhook_endpoint", id, JSON.stringify({ label, url, events }), now).run();
+  return json({ ok: true, webhook: { id, label, url, events, is_active: true, created_at: now }, secret }, 201);
+}
+
+async function rotateMerchantWebhookSecret(request, env, endpointId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const endpoint = await env.DB.prepare(
+    "SELECT id FROM webhook_endpoints WHERE id=? AND merchant_id=? AND is_active=1 LIMIT 1"
+  ).bind(endpointId, context.merchant.merchant_id).first();
+  if (!endpoint) return json({ ok: false, error: "webhook_not_found" }, 404);
+  const secret = "whsec_" + newToken();
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    "UPDATE webhook_endpoints SET secret_hash=?,secret_ciphertext=?,updated_at=? WHERE id=? AND merchant_id=?"
+  ).bind(await sha256(secret), await encryptWebhookSecret(env, secret), now, endpointId, context.merchant.merchant_id).run();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_webhook_secret_rotated", "webhook_endpoint", endpointId, "{}", now).run();
+  return json({ ok: true, secret, rotated_at: now });
+}
+
+async function disableMerchantWebhook(request, env, endpointId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const now = new Date().toISOString();
+  const result = await env.DB.prepare(
+    "UPDATE webhook_endpoints SET is_active=0,updated_at=? WHERE id=? AND merchant_id=? AND is_active=1"
+  ).bind(now, endpointId, context.merchant.merchant_id).run();
+  if (!result.meta || result.meta.changes === 0) return json({ ok: false, error: "webhook_not_found_or_disabled" }, 404);
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_webhook_disabled", "webhook_endpoint", endpointId, "{}", now).run();
+  return json({ ok: true, disabled_at: now });
+}
+
+async function merchantWebhookDeliveries(request, env, endpointId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const endpoint = await env.DB.prepare(
+    "SELECT id FROM webhook_endpoints WHERE id=? AND merchant_id=? LIMIT 1"
+  ).bind(endpointId, context.merchant.merchant_id).first();
+  if (!endpoint) return json({ ok: false, error: "webhook_not_found" }, 404);
+  const result = await env.DB.prepare(
+    "SELECT id,event_type,event_id,status,attempts,next_attempt_at,last_response_code,last_error,created_at,delivered_at " +
+    "FROM webhook_deliveries WHERE endpoint_id=? ORDER BY created_at DESC LIMIT 50"
+  ).bind(endpointId).all();
+  return json({ ok: true, deliveries: result.results || [] });
+}
+
+async function queueMerchantWebhookEvent(env, merchantId, eventType, data) {
+  if (!MERCHANT_WEBHOOK_EVENTS.includes(eventType)) return;
+  const endpoints = await env.DB.prepare(
+    "SELECT id,events_json FROM webhook_endpoints WHERE merchant_id=? AND is_active=1"
+  ).bind(merchantId).all();
+  const eventId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const payload = JSON.stringify({ id: eventId, type: eventType, created_at: createdAt, data });
+  for (const endpoint of endpoints.results || []) {
+    let events = [];
+    try { events = JSON.parse(endpoint.events_json || "[]"); } catch {}
+    if (!Array.isArray(events) || !events.includes(eventType)) continue;
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO webhook_deliveries(id,merchant_id,endpoint_id,event_type,event_id,payload_json,status,attempts,created_at) " +
+      "VALUES(?,?,?,?,?,?,'queued',0,?)"
+    ).bind(crypto.randomUUID(), merchantId, endpoint.id, eventType, eventId, payload, createdAt).run();
+  }
+}
+
+async function processWebhookDeliveries(env) {
+  const now = new Date().toISOString();
+  const due = await env.DB.prepare(
+    "SELECT d.id,d.endpoint_id,d.event_type,d.event_id,d.payload_json,d.attempts,e.url,e.secret_ciphertext " +
+    "FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id=d.endpoint_id " +
+    "WHERE e.is_active=1 AND d.status IN ('queued','failed') AND d.attempts<8 " +
+    "AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?) ORDER BY d.created_at ASC LIMIT 20"
+  ).bind(now).all();
+  for (const delivery of due.results || []) {
+    const attempt = Number(delivery.attempts || 0) + 1;
+    const claim = await env.DB.prepare(
+      "UPDATE webhook_deliveries SET status='delivering',attempts=? WHERE id=? AND status IN ('queued','failed') AND attempts=?"
+    ).bind(attempt, delivery.id, Number(delivery.attempts || 0)).run();
+    if (claim.meta && claim.meta.changes === 0) continue;
+    let responseCode = null;
+    let errorCode = null;
+    try {
+      if (!delivery.secret_ciphertext) throw new Error("webhook_secret_unavailable");
+      const secret = await decryptWebhookSecret(env, delivery.secret_ciphertext);
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const body = delivery.payload_json;
+      const signature = hex(await hmac(new TextEncoder().encode(secret), new TextEncoder().encode(timestamp + "." + body)));
+      const response = await fetch(delivery.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "X-GRAM-PAY-Event": delivery.event_type,
+          "X-GRAM-PAY-Delivery": delivery.event_id,
+          "X-GRAM-PAY-Timestamp": timestamp,
+          "X-GRAM-PAY-Signature": "sha256=" + signature
+        },
+        body,
+        redirect: "error",
+        signal: AbortSignal.timeout(10000)
+      });
+      responseCode = response.status;
+      if (!response.ok) throw new Error("webhook_http_" + response.status);
+      await env.DB.prepare(
+        "UPDATE webhook_deliveries SET status='delivered',delivered_at=?,last_response_code=?,last_error=NULL,next_attempt_at=NULL WHERE id=?"
+      ).bind(new Date().toISOString(), responseCode, delivery.id).run();
+    } catch (error) {
+      errorCode = String(error?.message || "webhook_delivery_failed").replace(/[^a-zA-Z0-9_:\-]/g, "").slice(0, 120);
+      const delayMs = Math.min(3600000, 30000 * (2 ** Math.max(0, attempt - 1)));
+      const nextAttemptAt = attempt < 8 ? new Date(Date.now() + delayMs).toISOString() : null;
+      await env.DB.prepare(
+        "UPDATE webhook_deliveries SET status='failed',last_response_code=?,last_error=?,next_attempt_at=? WHERE id=?"
+      ).bind(responseCode, errorCode, nextAttemptAt, delivery.id).run();
+    }
+  }
+}
+async function merchantInvoiceList(request, env) {
+  const context = await merchantContext(request, env, "invoices:read");
+  if (context.response) return context.response;
+  const result = await env.DB.prepare(
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at " +
+    "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? ORDER BY i.created_at DESC LIMIT 100"
   ).bind(context.merchant.merchant_id).all();
   const readiness = integrationReadiness(env);
-  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_accept_payments });
+  const wallet = await env.DB.prepare("SELECT id FROM merchant_wallets WHERE merchant_id=? AND asset_symbol='GRAM' AND network_code='TON' AND status='verified' ORDER BY is_default DESC,verified_at DESC,created_at DESC LIMIT 1")
+    .bind(context.merchant.merchant_id).first();
+  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payout_wallet_ready: Boolean(wallet), payment_available: readiness.can_create_invoices && Boolean(wallet) });
 }
 async function createMerchantInvoice(request, env) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "invoices:create");
   if (context.response) return context.response;
-  if (!["owner", "admin", "finance"].includes(context.merchant.member_role)) {
+  if (!context.apiKey && !["owner", "admin", "finance"].includes(context.merchant.member_role)) {
     return json({ ok: false, error: "invoice_create_permission_required" }, 403);
   }
   const readiness = integrationReadiness(env);
-  if (!readiness.can_accept_payments) {
-    return json({ ok: false, error: "live_settlement_pipeline_not_ready", missing: readiness.missing.map((item) => item.replace(/^blupal_/, "payment_")) }, 503);
+  if (!readiness.can_create_invoices) {
+    return json({ ok: false, error: "blupal_invoice_creation_not_ready", missing: readiness.missing.filter((item) => ["blupal_live_api_key","blupal_live_payments_switch","bitpin_market_api_base","bitpin_market_symbol"].includes(item)) }, 503);
   }
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
@@ -750,9 +1131,9 @@ async function createMerchantInvoice(request, env) {
     return json({ ok: false, error: "invoice_amount_out_of_range", min_toman: minAmount, max_toman: maxAmount }, 400);
   }
   const existing = await env.DB.prepare(
-    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
-    "public_token,blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at,payment_provider_error " +
-    "FROM invoices WHERE merchant_id=? AND idempotency_key=? LIMIT 1"
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at,i.payment_provider_error " +
+    "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? AND i.idempotency_key=? LIMIT 1"
   ).bind(context.merchant.merchant_id, idempotencyKey).first();
   if (existing) {
     if (existing.status === "under_review" && !existing.blupal_invoice_id) {
@@ -765,6 +1146,11 @@ async function createMerchantInvoice(request, env) {
       .bind(context.merchant.merchant_id, externalId).first();
     if (duplicateExternal) return json({ ok: false, error: "external_id_already_used" }, 409);
   }
+  const payoutWallet = await env.DB.prepare(
+    "SELECT id,address,memo FROM merchant_wallets WHERE merchant_id=? AND asset_symbol='GRAM' AND network_code='TON' AND status='verified' " +
+    "ORDER BY is_default DESC,verified_at DESC,created_at DESC LIMIT 1"
+  ).bind(context.merchant.merchant_id).first();
+  if (!payoutWallet) return json({ ok: false, error: "verified_wallet_required" }, 409);
 
   let market;
   try { market = await getGramMarketQuote(env); }
@@ -773,10 +1159,8 @@ async function createMerchantInvoice(request, env) {
     return json({ ok: false, error: "bitpin_market_currency_not_supported" }, 503);
   }
   let referencePriceMicro;
-  let topAskDepthNano;
   try {
     referencePriceMicro = parseDecimalScaled(market.buy_price, 5, true);
-    topAskDepthNano = parseDecimalScaled(market.buy_depth, 9);
   } catch {
     return json({ ok: false, error: "bitpin_market_quote_invalid" }, 503);
   }
@@ -789,9 +1173,6 @@ async function createMerchantInvoice(request, env) {
   const lockedPriceMicro = ceilDiv(referencePriceMicro * (1000000n + BigInt(spreadPpm)), 1000000n);
   const gramNano = (netAmount * 1000000000000000n) / lockedPriceMicro;
   if (gramNano <= 0n || gramNano > BigInt(Number.MAX_SAFE_INTEGER)) return json({ ok: false, error: "invoice_gram_amount_out_of_range" }, 400);
-  if (gramNano > topAskDepthNano) {
-    return json({ ok: false, error: "bitpin_top_ask_depth_insufficient", available_gram_nano: topAskDepthNano.toString() }, 409);
-  }
   const now = new Date();
   const quotedAt = now.toISOString();
   const quoteExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
@@ -805,9 +1186,9 @@ async function createMerchantInvoice(request, env) {
       "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,'reserved')"
     ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
     env.DB.prepare(
-      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,created_at,updated_at) " +
-      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?)"
-    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,quotedAt,quotedAt)
+      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,payout_wallet_id,payout_wallet_address,payout_wallet_memo,created_at,updated_at) " +
+      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?,?,?,?)"
+    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)
   ]);
   let providerInvoice;
   try {
@@ -829,13 +1210,20 @@ async function createMerchantInvoice(request, env) {
     "UPDATE invoices SET status=?,blupal_invoice_id=?,blupal_payment_link=NULL,blupal_card_number=?,blupal_amount_irr=?,blupal_final_amount_irr=?,blupal_mode=?,blupal_status='PENDING',payment_provider_error=?,blupal_last_checked_at=?,updated_at=? WHERE id=? AND status='created'"
   ).bind(directPaymentReady ? "waiting_for_bank" : "under_review",providerInvoice.invoice_id,providerInvoice.card_number,providerInvoice.amount_irr,providerInvoice.final_amount_irr,providerInvoice.mode,directPaymentReady ? null : "payment_card_details_unavailable",createdAt,createdAt,invoiceId).run();
   const row = await env.DB.prepare(
-    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,public_token," +
-    "blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
-    "FROM invoices WHERE id=? LIMIT 1"
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.public_token," +
+    "i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at " +
+    "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.id=? LIMIT 1"
   ).bind(invoiceId).first();
   await env.DB.prepare(
     "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
   ).bind(crypto.randomUUID(),context.user.id,"blupal_invoice_created","invoice",invoiceId,JSON.stringify({merchant_id:context.merchant.merchant_id,amount_toman:amountToman,blupal_invoice_id:providerInvoice.invoice_id})).run();
+  await queueMerchantWebhookEvent(env, context.merchant.merchant_id, "invoice.created", {
+    invoice_id: invoiceId,
+    external_id: externalId,
+    amount_toman: amountToman,
+    gram_amount_nano: Number(gramNano),
+    status: directPaymentReady ? "waiting_for_bank" : "under_review"
+  });
   return directPaymentReady ? json({ ok: true, invoice: safeInvoiceView(row) }, 201) : json({ ok: false, error: "payment_card_details_unavailable", invoice: safeInvoiceView(row) }, 502);
 }
 async function reconcileBlupalInvoice(env, invoice, providerStatus) {
@@ -855,6 +1243,14 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
         .bind(next,providerStatus.status,now,payloadHash,now,invoice.id),
       env.DB.prepare("UPDATE price_quotes SET status='released' WHERE id=? AND status='reserved'").bind(invoice.price_quote_id)
     ]);
+    if (next === "expired") {
+      await queueMerchantWebhookEvent(env, invoice.merchant_id, "invoice.expired", {
+        invoice_id: invoice.id,
+        external_id: invoice.external_id,
+        amount_toman: invoice.amount_toman,
+        status: next
+      });
+    }
     return { status: next, paid: false };
   }
   if (providerStatus.status !== "PAID" || providerStatus.mode !== "live" || !exactAmounts || !providerStatus.transaction_id) {
@@ -891,10 +1287,19 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
       .bind(crypto.randomUUID(),"blupal_payment_"+(quoteValid ? "confirmed" : "review"),"invoice",invoice.id,JSON.stringify({provider_transaction_id:providerStatus.transaction_id,quote_valid:quoteValid}))
   ];
   await env.DB.batch(statements);
+  await queueMerchantWebhookEvent(env, invoice.merchant_id,
+    quoteValid ? "invoice.payment_confirmed" : "invoice.payment_review", {
+      invoice_id: invoice.id,
+      external_id: invoice.external_id,
+      amount_toman: invoice.amount_toman,
+      gram_amount_nano: invoice.gram_amount_nano,
+      status: nextStatus,
+      paid_at: now
+    });
   return { status: nextStatus, paid: true, verified: true, quote_valid: quoteValid };
 }
 async function refreshMerchantInvoice(request, env, invoiceId) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "invoices:read");
   if (context.response) return context.response;
   const invoice = await env.DB.prepare(
     "SELECT * FROM invoices WHERE id=? AND merchant_id=? AND payment_provider='blupal' LIMIT 1"
@@ -946,43 +1351,143 @@ function integrationReadiness(env) {
     ((bankProvider === "zibal" && env.ZIBAL_ACCESS_TOKEN && env.ZIBAL_ACCOUNT_NUMBER) ||
      (bankProvider !== "zibal" && env.BANK_API_BASE && env.BANK_API_TOKEN && env.BANK_ACCOUNT_ID))
   );
-  let bitpin;
-  try { bitpin = bitpinCredentialStatus(env); }
-  catch { bitpin = { configured: Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY), api_base_valid: false, market_symbol: String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT") }; }
+  let marketSymbol = String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT").trim().toUpperCase().replace("/", "_");
+  let bitpinApiBaseValid = true;
+  try {
+    const base = new URL(String(env.BITPIN_API_BASE || "https://api.bitpin.org"));
+    bitpinApiBaseValid = base.protocol === "https:" &&
+      ["api.bitpin.org", "api.bitpin.ir", "api.bitpin.market"].includes(base.hostname);
+  } catch { bitpinApiBaseValid = false; }
   const blupal = blupalCredentialStatus(env);
   const blupalLiveSwitch = String(env.BLUPAL_LIVE_PAYMENTS_ENABLED || "").toLowerCase() === "true";
+  const canCreateInvoices = blupal.configured && blupalLiveSwitch && bitpinApiBaseValid &&
+    /^[A-Z0-9]+_[A-Z0-9]+$/.test(marketSymbol);
   let treasuryAddressValid = false;
-  if (env.TON_TREASURY_ADDRESS) { try { normalizeTonWalletAddress(env.TON_TREASURY_ADDRESS); treasuryAddressValid = true; } catch {} }
+  if (env.TON_TREASURY_ADDRESS) {
+    try { normalizeTonWalletAddress(env.TON_TREASURY_ADDRESS); treasuryAddressValid = true; } catch {}
+  }
   const treasuryRpcConfigured = Boolean(String(env.TON_RPC_URL || DEFAULT_TON_RPC_URL).trim());
   const treasuryPrivateKeyPresent = Boolean(String(env.TON_TREASURY_PRIVATE_KEY || "").trim());
   const treasuryCredentialsPresent = Boolean(treasuryAddressValid && treasuryPrivateKeyPresent && treasuryRpcConfigured);
   const liveSwitch = String(env.LIVE_OPERATIONS_ENABLED || "").toLowerCase() === "true";
-  const bitpinTradingAdapterImplemented = false;
   const tonPayoutAdapterImplemented = false;
-  const bitpinTradingReady = bitpinTradingAdapterImplemented && Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY) && String(env.BITPIN_LIVE_TRADING_ENABLED || "").toLowerCase() === "true";
-  const tonPayoutReady = tonPayoutAdapterImplemented && treasuryCredentialsPresent && String(env.TON_LIVE_PAYOUTS_ENABLED || "").toLowerCase() === "true";
-  const canAcceptPayments = blupal.configured && blupalLiveSwitch && liveSwitch && bitpinTradingReady && tonPayoutReady;
+  const tonPayoutReady = tonPayoutAdapterImplemented && treasuryCredentialsPresent &&
+    String(env.TON_LIVE_PAYOUTS_ENABLED || "").toLowerCase() === "true" && liveSwitch;
   return {
-    mode: canAcceptPayments ? "production" : "production_setup_pending",
-    live_operations_enabled: canAcceptPayments,
-    can_accept_payments: canAcceptPayments,
-    payment_gateway: { provider: "blupal", configured: blupal.configured, live_switch_enabled: blupalLiveSwitch, invoice_adapter_implemented: true },
+    mode: "production_setup_pending",
+    live_operations_enabled: false,
+    can_accept_payments: canCreateInvoices,
+    can_create_invoices: canCreateInvoices,
+    settlement_automation_ready: tonPayoutReady,
+    payment_gateway: {
+      provider: "blupal",
+      configured: blupal.configured,
+      live_switch_enabled: blupalLiveSwitch,
+      invoice_adapter_implemented: true
+    },
     bank: { provider: bankProvider || null, credentials_present: bankCredentialsPresent, adapter_implemented: false, configured: false },
-    blupal: { ...blupal, live_switch_enabled: blupalLiveSwitch, can_create_invoices: canAcceptPayments },
-    bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, market_data_adapter_implemented: true, private_trading_adapter_implemented: bitpinTradingAdapterImplemented, private_trading_ready: bitpinTradingReady },
-    treasury: { credentials_present: treasuryCredentialsPresent, address_configured: Boolean(env.TON_TREASURY_ADDRESS), address_valid: treasuryAddressValid, rpc_configured: treasuryRpcConfigured, rpc_api_key_present: Boolean(env.TON_RPC_API_KEY), private_key_present: treasuryPrivateKeyPresent, adapter_implemented: tonPayoutAdapterImplemented, configured: tonPayoutReady, network: "TON", asset: "GRAM" },
+    blupal: { ...blupal, live_switch_enabled: blupalLiveSwitch, can_create_invoices: canCreateInvoices },
+    bitpin: {
+      api_base_valid: bitpinApiBaseValid,
+      market_symbol: marketSymbol,
+      market_data_adapter_implemented: true,
+      market_data_only: true,
+      private_trading_adapter_implemented: false,
+      private_trading_ready: false
+    },
+    treasury: {
+      credentials_present: treasuryCredentialsPresent,
+      address_configured: Boolean(env.TON_TREASURY_ADDRESS),
+      address_valid: treasuryAddressValid,
+      rpc_configured: treasuryRpcConfigured,
+      rpc_api_key_present: Boolean(env.TON_RPC_API_KEY),
+      private_key_present: treasuryPrivateKeyPresent,
+      adapter_implemented: tonPayoutAdapterImplemented,
+      configured: tonPayoutReady,
+      network: "TON",
+      asset: "GRAM"
+    },
     live_switch_enabled: liveSwitch,
     missing: [
       ...(!blupal.configured ? ["blupal_live_api_key"] : []),
       ...(!blupalLiveSwitch ? ["blupal_live_payments_switch"] : []),
-      ...(!bitpinTradingAdapterImplemented ? ["bitpin_private_trading_adapter"] : []),
-      ...(!bitpin.configured ? ["bitpin_api_credentials"] : []),
-      ...(!tonPayoutAdapterImplemented ? ["ton_payout_signing_adapter"] : []),
-      ...(!treasuryCredentialsPresent ? ["ton_treasury_credentials"] : []),
+      ...(!bitpinApiBaseValid ? ["bitpin_market_api_base"] : []),
+      ...(!/^[A-Z0-9]+_[A-Z0-9]+$/.test(marketSymbol) ? ["bitpin_market_symbol"] : []),
+      "ton_deposit_monitor_adapter",
+      "ton_payout_signing_adapter",
+      ...(!treasuryAddressValid ? ["ton_treasury_address"] : []),
+      ...(!treasuryPrivateKeyPresent ? ["ton_treasury_signer"] : []),
+      ...(!treasuryRpcConfigured ? ["ton_rpc_endpoint"] : []),
       ...(!liveSwitch ? ["live_operations_switch"] : [])
     ]
   };
 }
+async function adminManualGramPayout(request, env, invoiceId) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const txHash = String(body?.tx_hash || "").trim();
+  const notes = String(body?.notes || "").trim().slice(0, 500);
+  if (!/^[A-Za-z0-9_+/=-]{32,128}$/.test(txHash)) {
+    return json({ ok: false, error: "invalid_ton_transaction_hash" }, 400);
+  }
+  const invoice = await env.DB.prepare(
+    "SELECT id,merchant_id,gram_amount_nano,status,payout_wallet_id,payout_wallet_address,payout_wallet_memo " +
+    "FROM invoices WHERE id=? LIMIT 1"
+  ).bind(invoiceId).first();
+  if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
+  if (invoice.status === "completed") {
+    const existing = await env.DB.prepare("SELECT tx_hash,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
+      .bind(invoiceId).first();
+    return json({ ok: false, error: "manual_payout_already_recorded", payout: existing || null }, 409);
+  }
+  if (invoice.status !== "bank_confirmed" || !invoice.payout_wallet_id || !invoice.payout_wallet_address) {
+    return json({ ok: false, error: "invoice_not_ready_for_manual_payout", status: invoice.status }, 409);
+  }
+  const existingHash = await env.DB.prepare("SELECT invoice_id FROM manual_payouts WHERE tx_hash=? LIMIT 1")
+    .bind(txHash).first();
+  if (existingHash) return json({ ok: false, error: "ton_transaction_hash_already_used" }, 409);
+  const now = new Date().toISOString();
+  const payoutId = crypto.randomUUID();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO manual_payouts(id,invoice_id,merchant_id,wallet_id,wallet_address,wallet_memo,gram_amount_nano,tx_hash,admin_user_id,notes,created_at) " +
+        "SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed')"
+      ).bind(payoutId,invoice.id,invoice.merchant_id,invoice.payout_wallet_id,invoice.payout_wallet_address,invoice.payout_wallet_memo,invoice.gram_amount_nano,txHash,auth.user.id,notes || null,now,invoice.id),
+      env.DB.prepare("UPDATE invoices SET status='completed',updated_at=? WHERE id=? AND status='bank_confirmed' AND EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)")
+        .bind(now,invoice.id,invoice.id),
+      env.DB.prepare(
+        "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) " +
+        "SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)"
+      ).bind(crypto.randomUUID(),auth.user.id,"manual_gram_payout_confirmed","invoice",invoice.id,
+        JSON.stringify({ merchant_id: invoice.merchant_id, gram_amount_nano: invoice.gram_amount_nano, wallet_id: invoice.payout_wallet_id, tx_hash: txHash, notes: notes || null }),now,invoice.id)
+    ]);
+  } catch (error) {
+    const code = String(error?.message || "");
+    if (code.includes("UNIQUE") || code.includes("unique")) return json({ ok: false, error: "manual_payout_already_recorded_or_tx_hash_used" }, 409);
+    throw error;
+  }
+  const saved = await env.DB.prepare("SELECT tx_hash,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
+    .bind(invoiceId).first();
+  if (!saved) return json({ ok: false, error: "manual_payout_record_failed" }, 500);
+  try {
+    await queueMerchantWebhookEvent(env, invoice.merchant_id, "invoice.gram_sent", {
+      invoice_id: invoice.id,
+      gram_amount_nano: invoice.gram_amount_nano,
+      wallet_address: invoice.payout_wallet_address,
+      memo: invoice.payout_wallet_memo || null,
+      tx_hash: saved.tx_hash,
+      confirmed_at: saved.created_at,
+      transfer_mode: "manual"
+    });
+  } catch (error) {
+    console.warn("GRAM_PAY_MANUAL_PAYOUT_WEBHOOK_QUEUE_FAILED", String(error?.message || "unknown").slice(0, 100));
+  }
+  return json({ ok: true, payout: saved, invoice_status: "completed", transfer_mode: "manual" }, 201);
+}
+
 async function adminOverview(env) {
   const counts = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM merchants").first(),
@@ -1010,38 +1515,26 @@ async function adminTestIntegration(request, env) {
   const provider = String(body?.provider || "").trim().toLowerCase();
 
   if (provider === "bitpin") {
-    let marketData = null;
-    let marketError = null;
-    try { marketData = await getGramMarketQuote(env); }
-    catch (error) { marketError = error; }
-
-    let privateResult = null;
-    let privateError = null;
-    try { privateResult = await testBitpinPrivateConnection(env, marketData?.api_base || null); }
-    catch (error) { privateError = error; }
-
-    if (!privateError) {
+    try {
+      const marketData = await getGramMarketQuote(env);
       return json({
-        ok: true, provider, status: "connected",
-        api_base: privateResult.api_base,
-        private_api: { authenticated: true, wallet_count: privateResult.wallet_count },
-        market_data: marketData,
-        market_error: marketError ? String(marketError?.message || "bitpin_market_unavailable").slice(0, 100) : null,
-        private_trading_adapter_implemented: false
+        ok: true,
+        provider,
+        status: "connected",
+        market_data_only: true,
+        market_data: marketData
       });
+    } catch (error) {
+      const code = String(error?.message || "bitpin_market_unavailable").slice(0, 100);
+      console.warn("GRAM_PAY_BITPIN_MARKET_UNAVAILABLE", code);
+      return json({
+        ok: false,
+        provider,
+        status: "unreachable",
+        market_data_only: true,
+        error: code
+      }, 502);
     }
-    const code = String(privateError?.message || "bitpin_private_api_unavailable").slice(0, 100);
-    console.warn("GRAM_PAY_BITPIN_PRIVATE_UNAVAILABLE", code);
-    if (marketError) console.warn("GRAM_PAY_BITPIN_MARKET_UNAVAILABLE", String(marketError?.message || "bitpin_market_unavailable").slice(0, 100));
-    const status = classifyBitpinPrivateFailure(code);
-    const httpStatus = status === "credentials_missing" ? 409 : status === "authentication_failed" ? 401 : status === "rate_limited" ? 429 : 502;
-    return json({
-      ok: false, provider, status, error: code,
-      api_base: marketData?.api_base || null,
-      market_data: marketData,
-      market_error: marketError ? String(marketError?.message || "bitpin_market_unavailable").slice(0, 100) : null,
-      private_trading_adapter_implemented: false
-    }, httpStatus);
   }
 
   if (provider === "ton") {
@@ -1155,7 +1648,7 @@ async function route(request, env) {
       ok: true, product: "GRAM PAY", asset_symbol: "GRAM", network_code: "TON",
       languages: ["fa", "en"], themes: ["light", "dark"], settlement_interval_minutes: 60,
       operating_mode: readiness.mode,
-      features: { market_data: true, invoices: readiness.can_accept_payments, bank_verification: false, live_exchange_orders: false, withdrawals: false }
+      features: { market_data: true, invoices: readiness.can_create_invoices, api_keys: true, webhooks: true, bank_verification: false, live_exchange_orders: false, withdrawals: false }
     });
   }
   const publicInvoiceMatch = path.match(/^\/api\/v1\/public\/invoices\/([a-f0-9]{32})$/i);
@@ -1189,6 +1682,31 @@ async function route(request, env) {
   if (method === "GET" && path === "/api/v1/me") {
     const user = await getSessionUser(request, env);
     return user ? json({ ok: true, user: safeUser(user) }) : json({ ok: false, error: "unauthorized" }, 401);
+  }
+  if (method === "GET" && path === "/api/v1/merchant/api-keys") {
+    return await merchantApiKeyList(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/merchant/api-keys") {
+    return await createMerchantApiKey(request, env);
+  }
+  const merchantApiKeyRevokeMatch = path.match(/^\/api\/v1\/merchant\/api-keys\/([a-f0-9-]+)\/revoke$/i);
+  if (method === "POST" && merchantApiKeyRevokeMatch) {
+    return await revokeMerchantApiKey(request, env, merchantApiKeyRevokeMatch[1]);
+  }
+  if (method === "GET" && path === "/api/v1/merchant/webhooks") {
+    return await merchantWebhookList(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/merchant/webhooks") {
+    return await createMerchantWebhook(request, env);
+  }
+  const merchantWebhookActionMatch = path.match(/^\/api\/v1\/merchant\/webhooks\/([a-f0-9-]+)\/(rotate|disable|deliveries)$/i);
+  if (merchantWebhookActionMatch && method === "GET" && merchantWebhookActionMatch[2].toLowerCase() === "deliveries") {
+    return await merchantWebhookDeliveries(request, env, merchantWebhookActionMatch[1]);
+  }
+  if (merchantWebhookActionMatch && method === "POST") {
+    const action = merchantWebhookActionMatch[2].toLowerCase();
+    if (action === "rotate") return await rotateMerchantWebhookSecret(request, env, merchantWebhookActionMatch[1]);
+    if (action === "disable") return await disableMerchantWebhook(request, env, merchantWebhookActionMatch[1]);
   }
   if (method === "GET" && path === "/api/v1/merchant/wallets") {
     return await merchantWalletList(request, env);
@@ -1260,11 +1778,17 @@ async function route(request, env) {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
     const result = await env.DB.prepare(
-      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr,m.display_name AS merchant_name " +
-      "FROM invoices i JOIN merchants m ON m.id=i.merchant_id ORDER BY i.created_at DESC LIMIT 100"
+      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr," +
+      "i.payout_wallet_id,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.notes AS payout_notes,m.display_name AS merchant_name " +
+      "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id ORDER BY i.created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, invoices: result.results || [] });
   }
+  const manualPayoutMatch = path.match(/^\/api\/v1\/admin\/invoices\/([a-f0-9-]+)\/manual-payout$/i);
+  if (method === "POST" && manualPayoutMatch) {
+    return await adminManualGramPayout(request, env, manualPayoutMatch[1]);
+  }
+
   if (method === "GET" && path === "/api/v1/admin/bank-transactions") {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
@@ -1309,6 +1833,13 @@ async function route(request, env) {
 }
 
 export default {
+  async scheduled(controller, env, ctx) {
+    const task = processWebhookDeliveries(env).catch(error => {
+      console.error("GRAM_PAY_WEBHOOK_SCHEDULER_FAILED", String(error?.message || "unknown").slice(0, 120));
+    });
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);
+    else await task;
+  },
   async fetch(request, env) {
     const headers = cors(request, env);
     if (!originAllowed(request, env)) return json({ ok: false, error: "origin_not_allowed" }, 403, headers);

@@ -49,10 +49,15 @@ Webhook URL to configure in the BluPal API Key settings:
 The published create endpoint does not document a provider-side idempotency key. GRAM PAY requires a merchant-scoped idempotency key and creates its local invoice record before contacting BluPal. If the network times out or a server error leaves the provider outcome unknown, the local invoice is put into `under_review`; the same request is not blindly repeated because it might create a second provider invoice.
 
 ## Current launch gate
-The adapter and provider-neutral GRAM PAY checkout are implemented, but real invoice issuance remains fail-closed until all of the following exist and are approved:
-- BluPal live API key and explicit collection switch.
-- Authenticated Bitpin private order adapter.
-- TON treasury signing and payout adapter.
-- Global live-operations switch and end-to-end production pilot.
 
-Do not set `BLUPAL_LIVE_PAYMENTS_ENABLED=true` or `LIVE_OPERATIONS_ENABLED=true` while the exchange and TON payout adapters remain unimplemented.
+The BluPal Live invoice adapter and GRAM PAY checkout are implemented. Invoice creation is independently available when both the BluPal Live API key and the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch are configured. This gate does not require Bitpin private trading, private Bitpin credentials, or the TON payout adapter.
+
+Bitpin is a public market-data source only. The Worker reads the public GRAM/IRT quote and never authenticates to Bitpin or accesses its private account endpoints.
+
+Enabling invoice creation allows BluPal fiat collection only. It does not mark the merchant's GRAM balance as credited and does not send an on-chain transfer. Before accepting customer funds in production, GRAM PAY must also complete and independently verify:
+- TON GRAM Jetton deposit monitoring and payment attribution.
+- The treasury custody/signing model and secure automated GRAM withdrawals.
+- Ledger crediting, idempotency, confirmation handling and reconciliation.
+- Withdrawal limits, risk controls, emergency pause and a controlled mainnet pilot.
+
+Keep `BLUPAL_LIVE_PAYMENTS_ENABLED=false` until the end-to-end fiat-to-GRAM fulfilment path is ready for production.

@@ -25,10 +25,3 @@ export function classifyFetchFailure(error) {
   return "fetch_failed";
 }
 
-export function classifyBitpinPrivateFailure(code) {
-  const value = String(code || "");
-  if (value === "bitpin_credentials_missing") return "credentials_missing";
-  if (/http_(401|403|406)/.test(value)) return "authentication_failed";
-  if (/http_429/.test(value)) return "rate_limited";
-  return "unreachable";
-}
