@@ -19,4 +19,16 @@ for (const page of requiredPages) {
 if (!APP_HTML.includes('data-theme="dark"') || !APP_HTML.includes('id="mobileNav"')) {
   throw new Error("Theme or mobile navigation shell is missing.");
 }
-console.log("GRAM PAY UI syntax and page checks passed.");
+const requiredOnboardingElements = [
+  'id="merchantGate"',
+  'id="merchantApplicationForm"',
+  'id="gatePending"',
+  'id="gateThemeToggle"',
+  'id="adminApplicationsContent"'
+];
+for (const element of requiredOnboardingElements) {
+  if (!APP_HTML.includes(element)) {
+    throw new Error("Missing merchant onboarding element: " + element);
+  }
+}
+console.log("GRAM PAY UI syntax, page and onboarding checks passed.");
