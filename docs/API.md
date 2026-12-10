@@ -80,11 +80,11 @@ Create request:
 }
 ```
 
-The request amount is integer Toman and is converted to Rial for BluPal. GRAM PAY snapshots the public Bitpin market price when the invoice is created. Bitpin is used only as a public price source; no Bitpin private API credentials, account access, orders, deposits or withdrawals are used.
+The request amount is integer Toman and is converted to Rial for BluPal. GRAM PAY snapshots the public Bitpin market price and the merchant’s currently verified default TON destination wallet when the invoice is created. The wallet address and optional Memo/Comment are copied onto the invoice so later wallet edits cannot silently redirect an existing payout. Invoice creation is blocked until the merchant has a verified destination wallet. Bitpin is used only as a public price source; no Bitpin private API credentials, account access, orders, deposits or withdrawals are used.
 
 Live invoice creation requires a valid BluPal Live API key and the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch. It does not depend on Bitpin private trading or a TON payout adapter. The provider-hosted payment link is discarded. Customers see only GRAM PAY branding, the exact payment amount and the payment destination on the GRAM PAY checkout page.
 
-BluPal callbacks are notifications, not proof of payment. The Worker fetches the provider invoice directly and checks live mode, PAID status, original/final amount and provider transaction ID. A payment confirmed after the locked GRAM quote expires is moved to review. A `bank_confirmed` invoice means the fiat payment was verified; it does not mean GRAM has already been transferred on-chain.
+BluPal callbacks are notifications, not proof of payment. The Worker fetches the provider invoice directly and checks live mode, PAID status, original/final amount and provider transaction ID. A payment confirmed after the locked GRAM quote expires is moved to review. A `bank_confirmed` invoice means the fiat payment was verified; it does not mean GRAM has already been transferred on-chain. The platform operator sends GRAM manually to the invoice’s snapshotted wallet, then records the TON transaction hash through the admin-only manual payout endpoint. Only then does the invoice become `completed`.
 
 ## Merchant webhook management
 
@@ -102,6 +102,7 @@ Supported events:
 - `invoice.payment_confirmed`
 - `invoice.payment_review`
 - `invoice.expired`
+- `invoice.gram_sent` — emitted after an administrator records the manually completed TON transfer.
 
 The signing secret is displayed only at endpoint creation or rotation. It is encrypted at rest. The Worker sends the raw JSON event body with these headers:
 
@@ -135,7 +136,8 @@ All admin routes require a Telegram-authenticated session whose role is `admin`.
 | GET | `/api/v1/admin/telegram/webhook` | Read bot identity, webhook and menu-button status |
 | POST | `/api/v1/admin/telegram/webhook` | Register secure webhook, Mini App menu button and bot commands |
 | GET | `/api/v1/admin/merchants` | Merchant directory |
-| GET | `/api/v1/admin/invoices` | Invoice directory |
+| GET | `/api/v1/admin/invoices` | Invoice directory, payout destination and manual transfer status |
+| POST | `/api/v1/admin/invoices/{id}/manual-payout` | Record a TON transaction hash after an operator manually sends GRAM to the snapshotted destination |
 | GET | `/api/v1/admin/bank-transactions` | Bank transaction feed |
 | GET | `/api/v1/admin/settlements` | Settlement batch directory |
 | GET | `/api/v1/admin/audit-logs` | Audit event feed |
@@ -157,7 +159,7 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields and rej
 - Bitpin is public-market-data-only.
 - BluPal can create live collection invoices after its Live key and explicit invoice switch are enabled.
 - Bank statement ingestion and automated bank matching are not enabled.
-- TON on-chain deposit monitoring and automated withdrawal signing are not enabled yet. The treasury address, Jetton master/asset details, confirmation rules and signer policy must be configured and independently tested before enabling those flows.
+- TON on-chain deposit monitoring and automated withdrawal signing are not enabled. The operator performs GRAM transfers manually; the admin endpoint records the resulting TON transaction hash. The Worker does not sign or broadcast the transfer.
 - No Bitpin private API key or secret is required or used.
 - The provider's payment webhook never changes invoice state by itself; the Worker performs a server-side invoice status lookup first.
 - Admin access requires the numeric Telegram user ID to be configured in the Worker secret `ADMIN_TELEGRAM_IDS`.
