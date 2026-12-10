@@ -24,4 +24,11 @@ The deployed Worker is in `production_setup_pending` mode. It does not fabricate
 
 Never commit bot tokens, Bitpin credentials, bank credentials, private keys, or webhook secrets.
 
-The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order.\n\nNew Telegram users must submit a merchant application before entering the main workspace. Applications are stored in `merchant_applications`; administrators review them from the **Merchants** section. Approval creates the merchant account and owner membership, then unlocks the Mini App for that Telegram account. Rejected applicants can update and resubmit their application.
+The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order.
+
+New Telegram users must submit a merchant application before entering the main workspace. Applications are stored in `merchant_applications`; administrators review them from the **Merchants** section. Approval creates the merchant account and owner membership, then unlocks the Mini App for that Telegram account. Rejected applicants can update and resubmit their application.
+
+
+## Live endpoints
+- `GET /api/v1/public/market/gram` — read-only Bitpin order-book quote.
+- `GET /api/v1/admin/integrations` — admin-only production integration checklist.
