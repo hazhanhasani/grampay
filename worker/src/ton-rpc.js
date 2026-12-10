@@ -1,8 +1,9 @@
 const TONCENTER_HOST = "toncenter.com";
+export const DEFAULT_TON_RPC_URL = "https://toncenter.com/api/v2";
 
 export function tonCenterMasterchainUrl(value) {
   let parsed;
-  try { parsed = new URL(String(value || "").trim()); }
+  try { parsed = new URL(String(value || DEFAULT_TON_RPC_URL).trim()); }
   catch { throw new Error("ton_rpc_invalid_url"); }
 
   if (parsed.protocol !== "https:" ||
@@ -21,17 +22,18 @@ export function tonCenterMasterchainUrl(value) {
 }
 
 export async function testTonRpcConnection(env) {
-  if (!String(env.TON_RPC_URL || "").trim()) throw new Error("ton_rpc_not_configured");
-  const endpoint = tonCenterMasterchainUrl(env.TON_RPC_URL);
-  const headers = { accept: "application/json" };
+  const configuredUrl = String(env.TON_RPC_URL || DEFAULT_TON_RPC_URL).trim();
+  const endpoint = tonCenterMasterchainUrl(configuredUrl);
+  const headers = { accept: "application/json", "content-type": "application/json" };
   const apiKey = String(env.TON_RPC_API_KEY || "").trim();
   if (apiKey) headers["X-API-Key"] = apiKey;
 
   let response;
   try {
     response = await fetch(endpoint, {
-      method: "GET",
+      method: "POST",
       headers,
+      body: "{}",
       redirect: "error",
       signal: AbortSignal.timeout(8000)
     });
