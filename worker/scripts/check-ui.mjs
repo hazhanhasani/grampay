@@ -33,6 +33,9 @@ const mobileAdminNav = APP_HTML.slice(APP_HTML.indexOf('id="mobileAdminNav"'), A
 if (!mobileAdminNav.includes('data-page="admin-integrations"')) {
   throw new Error("Mobile admin navigation is missing the integration settings page.");
 }
+if (/<label[^>]*>[\s\S]*?<label class="integration-secret-clear">/.test(APP_HTML)) {
+  throw new Error("Nested labels found in integration settings form.");
+}
 if (APP_HTML.includes("SIMULATION MODE") || APP_HTML.includes("حالت شبیه‌سازی") || APP_HTML.includes("simulation mode")) {
   throw new Error("Stale simulation-mode copy remains in the Mini App.");
 }
