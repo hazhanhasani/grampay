@@ -1533,8 +1533,8 @@ async function adminOverview(env) {
   const counts = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM merchants").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM invoices").first(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM bank_transactions WHERE status='confirmed'").first(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM settlement_batches WHERE status IN ('queued','review','approved','processing')").first()
+    env.DB.prepare("SELECT COUNT(*) AS n FROM invoices WHERE status IN ('bank_confirmed','completed')").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM invoices WHERE status='bank_confirmed'").first()
   ]);
   const readiness = integrationReadiness(env);
   return json({
@@ -1547,7 +1547,7 @@ async function adminOverview(env) {
     bank_verification_enabled: false,
     payouts_enabled: false,
     manual_payouts_enabled: readiness.manual_settlement_enabled,
-    counts: { merchants: counts[0]?.n || 0, invoices: counts[1]?.n || 0, confirmed_bank_transactions: counts[2]?.n || 0, unsettled_batches: counts[3]?.n || 0 }
+    counts: { merchants: counts[0]?.n || 0, invoices: counts[1]?.n || 0, confirmed_fiat_payments: counts[2]?.n || 0, pending_manual_gram_transfers: counts[3]?.n || 0 }
   });
 }
 async function adminIntegrations(request, env) {
