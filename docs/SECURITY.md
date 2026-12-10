@@ -1,47 +1,69 @@
 # Security and Operations
 
-## Production-pending safety
-This is not yet a live payment gateway. Do not use it to receive customer funds.
-- Operating mode is `production_setup_pending`; financial operations fail closed.
-- No simulated invoice, bank payment, exchange order or payout is fabricated.
-- The fiat provider API key is held only as a Worker secret; it is never sent to the browser. Provider-hosted checkout links are discarded. Customers see only the GRAM PAY checkout page, exact transfer amount and destination card.
-- Provider callbacks are treated as untrusted notifications. A callback never changes payment state by itself: the Worker queries the provider invoice endpoint and checks live mode, PAID status, exact original/final Rial amounts and transaction ID.
-- A timeout during invoice creation is treated as an unknown outcome; the local invoice is placed under review and is not blindly re-created because the published BluPal create endpoint does not document an idempotency key.
-- The Bitpin adapter is read-only and only retrieves public market data; it does not place orders or withdraw assets.
-- Bank verification, private exchange orders and TON payouts remain disabled until their adapters are implemented, configured and independently verified.
-- Telegram login is unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
-- Admin privileges are granted only to IDs in server-side `ADMIN_TELEGRAM_IDS`.
+## Production boundaries
+
+- Bitpin is used only to retrieve the public GRAM/IRT market quote. No private Bitpin API key or secret is required, stored, authenticated, or used. Legacy Bitpin private credentials are removed from the encrypted integration settings at runtime.
+- BluPal Live invoice creation is independently gated by the server-side Live API key and the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch. It does not depend on Bitpin private trading or a TON payout adapter.
+- BluPal's hosted payment URL is discarded. Customers remain on the GRAM PAY-branded checkout page and see only GRAM PAY payment instructions.
+- Provider callbacks are untrusted notifications. The Worker re-queries the provider invoice and checks Live mode, PAID status, original/final amount and transaction ID before recording a verified fiat payment.
+- A verified fiat payment is not the same as a completed GRAM transfer. On-chain credit/payout status must be tracked separately.
+- TON deposit monitoring and automated withdrawal signing remain disabled until the GRAM Jetton master, treasury model, confirmation rules, signing policy and operational limits are configured and independently verified.
+- No simulated invoice, payment, exchange order, deposit or payout is fabricated.
+- A timeout during invoice creation is treated as an unknown outcome; the local invoice is placed under review and is not blindly re-created because BluPal's create endpoint does not document an idempotency key.
+- Telegram login requires `TELEGRAM_BOT_TOKEN`; webhook registration also requires `TELEGRAM_WEBHOOK_SECRET`.
+- Admin privileges are granted only to numeric IDs in server-side `ADMIN_TELEGRAM_IDS`.
 
 ## Merchant access control
-- A Telegram login creates an authenticated user session, not merchant privileges.
-- All non-admin users must submit a merchant application before the merchant workspace is shown.
+
+- Telegram login creates an authenticated user session, not merchant privileges.
+- Non-admin users must submit a merchant application before the merchant workspace is shown.
 - Application status is checked server-side; pending and rejected applicants cannot unlock the workspace by changing client-side state.
 - Only an authenticated administrator can approve or reject an application.
-- Approval creates an active merchant and owner membership and changes the user's role to `merchant`.
+- Approval creates an active merchant and owner membership.
 - Rejected applicants may resubmit; pending or approved applications cannot be duplicated.
 - Application review decisions are written to the audit log. Applicant notifications are best-effort Telegram messages.
 
+## Merchant API keys
+
+- Keys are scoped to one active merchant and are accepted only while the creator's user account and merchant membership remain active.
+- Raw keys are returned only once. The database stores a SHA-256 hash and a short display prefix.
+- Supported scopes are `invoices:read`, `invoices:create`, `wallets:read`, and `wallets:write`.
+- Keys expire in 1–365 days and may be revoked immediately by a merchant owner/admin.
+- Key management endpoints require an interactive Telegram session; API keys cannot create, list, revoke, or rotate other API keys.
+
+## Outgoing webhooks
+
+- Endpoint URLs must use HTTPS. IP-literal, localhost, local/internal/test hostnames and nonstandard ports are rejected.
+- Redirects are not followed.
+- Webhook secrets are encrypted at rest and shown only at creation or rotation.
+- Payloads are signed with HMAC-SHA256 over `timestamp + "." + raw_body`.
+- Delivery is idempotently recorded per endpoint/event. Retries use exponential backoff and stop after eight attempts.
+- Response bodies and merchant secrets are never copied into delivery logs.
+
 ## Merchant destination wallet rules
+
 - Only an active merchant owner/admin membership may add or edit a payout destination.
 - Accept only mainnet TON friendly addresses with valid CRC16 checksum or raw workchain-0 addresses; reject testnet and unsupported workchains.
 - Optional Memo/Comment is bounded and rejects control characters. It is stored separately from the address.
-- New/reactivated wallets start pending and require an authenticated administrator review before payout use. A registered address is not proof of ownership.
-- The current TON payout adapter is disabled; a verified wallet cannot yet trigger a transfer.
+- New/reactivated wallets start pending and require administrator review before use.
+- A registered address is not proof of ownership and does not itself trigger a transfer.
 
 ## Financial data rules
+
 - Store Toman amounts as integer Toman.
 - Store GRAM amounts as integer nano-units.
 - Store prices as integer micro-Toman per GRAM.
 - Keep quote snapshots immutable after invoice issuance.
-- Use idempotency keys for bank events, ledger journals, exchange orders, and withdrawals.
+- Use idempotency keys for invoices, provider events, ledger journals, webhook deliveries and withdrawals.
 - Ledger journal balancing must be validated in application logic before committing a D1 batch.
 - Never infer bank payment confirmation from a screenshot or user assertion.
 
-## Required before live use
-1. Create the live payment-provider API key and store it only as a Worker secret; register the GRAM PAY webhook URL in the provider's API Key settings: `https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/webhooks/blupal`.
-2. Confirm the payment-provider merchant account, settlement account, fee schedule, support process and payment dispute/reversal procedures.
-3. Configure Bitpin API credentials with a restricted IP allow-list; confirm GRAM/IRT market access, order permissions, withdrawal restrictions and OTP requirements.
-4. Implement and secure the TON treasury signing/payout adapter, including hot-wallet limits, cold reserve, replay protection and on-chain confirmation.
-5. Complete legal/compliance review for collection, custody, conversion and transfer flows.
-6. Independently review the double-entry ledger, idempotency, reconciliation, key management and recovery procedures.
-7. Complete provider-backed end-to-end tests and a controlled production pilot. Do not enable the live collection switch before the conversion and payout chain is ready.
+## Required before automated TON deposits/withdrawals
+
+1. Confirm the GRAM Jetton master contract address and token decimals on TON mainnet.
+2. Choose a deposit attribution model (shared address with required unique memo, or per-user deposit addresses) and confirmation threshold.
+3. Choose a treasury signer model (isolated signer or managed custody service); never place an unrestricted hot-wallet private key in browser code.
+4. Define withdrawal limits, daily caps, velocity controls, allowlists, replay protection and emergency pause.
+5. Implement idempotent on-chain event indexing and transaction confirmation/reorg handling.
+6. Implement signed Jetton transfer construction and broadcast with strict balance checks and audit trails.
+7. Test on testnet and then run a limited mainnet pilot before enabling automated flows.
