@@ -2,6 +2,7 @@ import { APP_HTML } from "./ui.js";
 import { CHECKOUT_HTML } from "./checkout.js";
 import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } from "./ton-address.js";
 import { getGramMarketQuote, bitpinCredentialStatus } from "./bitpin.js";
+import { testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
@@ -9,7 +10,7 @@ const INIT_MAX_AGE = 24 * 60 * 60;
 
 
 const INTEGRATION_CONFIG_SETTING_KEY = "integration_config_v1";
-const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","BITPIN_API_KEY","BITPIN_SECRET_KEY","TON_TREASURY_PRIVATE_KEY","TELEGRAM_BOT_TOKEN"];
+const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","BITPIN_API_KEY","BITPIN_SECRET_KEY","TON_TREASURY_PRIVATE_KEY","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
 const INTEGRATION_PLAIN_FIELDS = ["BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"];
 const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"]);
 function integrationBase64Encode(bytes){let binary="";for(let i=0;i<bytes.length;i+=1)binary+=String.fromCharCode(bytes[i]);return btoa(binary);}
@@ -948,7 +949,11 @@ function integrationReadiness(env) {
   catch { bitpin = { configured: Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY), api_base_valid: false, market_symbol: String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT") }; }
   const blupal = blupalCredentialStatus(env);
   const blupalLiveSwitch = String(env.BLUPAL_LIVE_PAYMENTS_ENABLED || "").toLowerCase() === "true";
-  const treasuryCredentialsPresent = Boolean(env.TON_TREASURY_ADDRESS && env.TON_TREASURY_PRIVATE_KEY && env.TON_RPC_URL);
+  let treasuryAddressValid = false;
+  if (env.TON_TREASURY_ADDRESS) { try { normalizeTonWalletAddress(env.TON_TREASURY_ADDRESS); treasuryAddressValid = true; } catch {} }
+  const treasuryRpcConfigured = Boolean(String(env.TON_RPC_URL || "").trim());
+  const treasuryPrivateKeyPresent = Boolean(String(env.TON_TREASURY_PRIVATE_KEY || "").trim());
+  const treasuryCredentialsPresent = Boolean(treasuryAddressValid && treasuryPrivateKeyPresent && treasuryRpcConfigured);
   const liveSwitch = String(env.LIVE_OPERATIONS_ENABLED || "").toLowerCase() === "true";
   const bitpinTradingAdapterImplemented = false;
   const tonPayoutAdapterImplemented = false;
@@ -963,7 +968,7 @@ function integrationReadiness(env) {
     bank: { provider: bankProvider || null, credentials_present: bankCredentialsPresent, adapter_implemented: false, configured: false },
     blupal: { ...blupal, live_switch_enabled: blupalLiveSwitch, can_create_invoices: canAcceptPayments },
     bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, market_data_adapter_implemented: true, private_trading_adapter_implemented: bitpinTradingAdapterImplemented, private_trading_ready: bitpinTradingReady },
-    treasury: { credentials_present: treasuryCredentialsPresent, adapter_implemented: tonPayoutAdapterImplemented, configured: tonPayoutReady, network: "TON", asset: "GRAM" },
+    treasury: { credentials_present: treasuryCredentialsPresent, address_configured: Boolean(env.TON_TREASURY_ADDRESS), address_valid: treasuryAddressValid, rpc_configured: treasuryRpcConfigured, rpc_api_key_present: Boolean(env.TON_RPC_API_KEY), private_key_present: treasuryPrivateKeyPresent, adapter_implemented: tonPayoutAdapterImplemented, configured: tonPayoutReady, network: "TON", asset: "GRAM" },
     live_switch_enabled: liveSwitch,
     missing: [
       ...(!blupal.configured ? ["blupal_live_api_key"] : []),
@@ -995,6 +1000,87 @@ async function adminIntegrations(request, env) {
   if (auth.response) return auth.response;
   return json({ ok: true, integrations: integrationReadiness(env) });
 }
+async function adminTestIntegration(request, env) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const provider = String(body?.provider || "").trim().toLowerCase();
+
+  if (provider === "bitpin") {
+    try {
+      const quote = await getGramMarketQuote(env);
+      return json({
+        ok: true, provider, status: "connected", scope: "public_market_data",
+        quote: {
+          symbol: quote.symbol, buy_price: quote.buy_price, sell_price: quote.sell_price,
+          quote_currency: quote.quote_currency, observed_at: quote.observed_at
+        },
+        private_trading_adapter_implemented: false
+      });
+    } catch (error) {
+      return json({ ok: false, provider, status: "unreachable", error: String(error?.message || "bitpin_market_unavailable").slice(0, 100) }, 502);
+    }
+  }
+
+  if (provider === "ton") {
+    let walletAddressStatus = "missing";
+    if (env.TON_TREASURY_ADDRESS) {
+      try { normalizeTonWalletAddress(env.TON_TREASURY_ADDRESS); walletAddressStatus = "valid"; }
+      catch { walletAddressStatus = "invalid"; }
+    }
+    try {
+      const rpc = await testTonRpcConnection(env);
+      return json({
+        ok: true, provider, status: "connected", ...rpc,
+        wallet_address_status: walletAddressStatus,
+        private_key_present: Boolean(String(env.TON_TREASURY_PRIVATE_KEY || "").trim()),
+        payout_adapter_implemented: false
+      });
+    } catch (error) {
+      const code = String(error?.message || "ton_rpc_unavailable").slice(0, 100);
+      const status = code === "ton_rpc_not_configured" ? "not_configured" : code === "ton_rpc_auth_failed" ? "authentication_failed" : "unreachable";
+      const httpStatus = status === "not_configured" ? 409 : status === "authentication_failed" ? 401 : 502;
+      return json({ ok: false, provider, status, error: code, wallet_address_status: walletAddressStatus }, httpStatus);
+    }
+  }
+
+  if (provider === "blupal") {
+    const credentials = blupalCredentialStatus(env);
+    if (!credentials.configured) {
+      return json({ ok: false, provider, status: "credentials_missing", key_mode: credentials.key_mode }, 409);
+    }
+    const invoice = await env.DB.prepare(
+      "SELECT blupal_invoice_id FROM invoices WHERE payment_provider='blupal' AND blupal_invoice_id IS NOT NULL ORDER BY created_at DESC LIMIT 1"
+    ).first();
+    if (!invoice?.blupal_invoice_id) {
+      return json({
+        ok: false, provider, status: "credentials_saved_unverified",
+        message: "No existing BluPal invoice is available for a read-only API check. No test invoice was created."
+      }, 409);
+    }
+    try {
+      const result = await getBlupalInvoice(env, invoice.blupal_invoice_id);
+      return json({
+        ok: true, provider, status: "connected", read_only: true,
+        invoice_status: result.status, mode: result.mode, checked_at: new Date().toISOString()
+      });
+    } catch (error) {
+      const code = String(error?.code || "blupal_provider_unavailable").slice(0, 100);
+      const authenticationFailed = /http_(401|403)/.test(code);
+      return json({
+        ok: false, provider, status: authenticationFailed ? "authentication_failed" : "unreachable",
+        error: code
+      }, authenticationFailed ? 401 : 502);
+    }
+  }
+
+  if (provider === "bank") {
+    return json({ ok: false, provider, status: "adapter_unavailable", adapter_implemented: false, error: "bank_adapter_not_implemented" }, 501);
+  }
+  return json({ ok: false, error: "unsupported_integration_provider" }, 400);
+}
+
 async function route(request, env) {
   const path = new URL(request.url).pathname;
   const method = request.method.toUpperCase();
@@ -1100,6 +1186,9 @@ async function route(request, env) {
   }
   if (method === "GET" && path === "/api/v1/admin/integrations") {
     return await adminIntegrations(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/admin/integrations/test") {
+    return await adminTestIntegration(request, env);
   }
   if (method === "GET" && path === "/api/v1/admin/integrations/config") {
     return await adminGetIntegrationConfig(request, env);
