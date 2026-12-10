@@ -46,7 +46,7 @@ Webhook URL to configure in the BluPal API Key settings:
 `https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/webhooks/blupal`
 
 ## Idempotency and uncertain create outcomes
-The published create endpoint does not document a provider-side idempotency key. GRAM PAY requires a merchant-scoped idempotency key and creates its local invoice record before contacting BluPal. If the network times out or a server error leaves the provider outcome unknown, the local invoice is put into `under_review`; the same request is not blindly repeated because it might create a second provider invoice.
+The published create endpoint does not document a provider-side idempotency key. GRAM PAY requires a merchant-scoped idempotency key and creates its local invoice record before contacting BluPal. If the network times out or a server error leaves the provider outcome unknown, the local invoice is put into `under_review`; the same request is not blindly repeated because it might create a second provider invoice. If BluPal returns a valid invoice ID but a malformed create response, GRAM PAY retains that provider ID, keeps the invoice under review, hides payment card details, and re-queries the provider status. It can return the invoice to `waiting_for_bank` only after a fresh Live status response confirms the exact requested amount, a valid 0–999 Rial suffix, and a still-valid GRAM quote.
 
 ## Current launch gate
 
