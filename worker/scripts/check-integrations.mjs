@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection, tonCenterMasterchainUrl } from "../src/ton-rpc.js";
-import { classifyTonRpcFailure, isValidTelegramBotToken } from "../src/index.js";
+import { classifyTonRpcFailure, isValidTelegramBotToken } from "../src/integration-helpers.js";
 
 assert.equal(isValidTelegramBotToken("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), true);
 assert.equal(isValidTelegramBotToken("1234:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk"), false);

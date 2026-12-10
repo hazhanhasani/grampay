@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check src/index.js && node --check src/ui.js && node --check src/bitpin.js && node --check src/blupal.js && node --check src/checkout.js && node --check src/ton-address.js && node --check src/ton-rpc.js && node scripts/check-ui.mjs && node scripts/check-integrations.mjs && node scripts/check-bitpin.mjs && node scripts/check-blupal.mjs && node scripts/check-ton-address.mjs"
+    "check": "node --check src/index.js && node --check src/integration-helpers.js && node --check src/ui.js && node --check src/bitpin.js && node --check src/blupal.js && node --check src/checkout.js && node --check src/ton-address.js && node --check src/ton-rpc.js && node scripts/check-ui.mjs && node scripts/check-integrations.mjs && node scripts/check-bitpin.mjs && node scripts/check-blupal.mjs && node scripts/check-ton-address.mjs"
   }
 }
