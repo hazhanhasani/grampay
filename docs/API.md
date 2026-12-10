@@ -52,4 +52,5 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields, and re
 - Telegram login remains unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
 - Telegram webhook setup is available only to an authenticated admin and requires `TELEGRAM_WEBHOOK_SECRET` as a Worker secret.
 - The admin setup endpoint verifies that the configured bot token belongs to `@grammpayrbot` before calling Telegram's `setWebhook`, `setChatMenuButton`, and `setMyCommands` methods.
+- After webhook registration, private-chat `/start` and `/help` commands receive a Mini App launch button. Duplicate Telegram update IDs are ignored.
 - Admin access requires the numeric Telegram user ID to be configured in the Worker secret `ADMIN_TELEGRAM_IDS`.
