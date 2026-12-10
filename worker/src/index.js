@@ -413,13 +413,16 @@ async function adminConfigureTelegram(request, env) {
   }
 }
 
-function parseDecimalScaled(value, scale) {
+function parseDecimalScaled(value, scale, roundUp = false) {
   const raw = String(value ?? "").trim();
   const match = raw.match(/^(\d+)(?:\.(\d+))?$/);
   if (!match) throw new Error("invalid_market_price");
   const factor = 10n ** BigInt(scale);
-  const fraction = (match[2] || "").slice(0, scale).padEnd(scale, "0");
-  return BigInt(match[1]) * factor + BigInt(fraction || "0");
+  const fractionRaw = match[2] || "";
+  const fraction = fractionRaw.slice(0, scale).padEnd(scale, "0");
+  const scaled = BigInt(match[1]) * factor + BigInt(fraction || "0");
+  const discarded = fractionRaw.slice(scale);
+  return roundUp && /[1-9]/.test(discarded) ? scaled + 1n : scaled;
 }
 function ceilDiv(numerator, denominator) {
   if (denominator <= 0n) throw new Error("invalid_divisor");
@@ -522,7 +525,7 @@ async function createMerchantInvoice(request, env) {
   let referencePriceMicro;
   let topAskDepthNano;
   try {
-    referencePriceMicro = parseDecimalScaled(market.buy_price, 5);
+    referencePriceMicro = parseDecimalScaled(market.buy_price, 5, true);
     topAskDepthNano = parseDecimalScaled(market.buy_depth, 9);
   } catch {
     return json({ ok: false, error: "bitpin_market_quote_invalid" }, 503);
