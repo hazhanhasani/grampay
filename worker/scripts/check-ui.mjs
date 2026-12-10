@@ -41,6 +41,11 @@ if (!APP_HTML.includes("network_forbidden") || !APP_HTML.includes("دسترسی 
 if (!APP_HTML.includes("شناسه یک فاکتور Live موجود را در تنظیمات BluPal وارد کنید")) {
   throw new Error("BluPal read-only invoice prerequisite is not actionable.");
 }
+if (!APP_HTML.includes("ارتباط خروجی Worker با سرورهای Bitpin برقرار نشد") ||
+    !APP_HTML.includes("ارتباط خروجی Worker با TON Center برقرار نشد") ||
+    !APP_HTML.includes("هیچ فاکتور آزمایشی ساخته نشد")) {
+  throw new Error("Persian provider network and BluPal diagnostic guidance is missing.");
+}
 for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBlupalTestInvoiceId"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
   if (!APP_HTML.includes(element)) throw new Error("Missing admin integration control: " + element);
 }
