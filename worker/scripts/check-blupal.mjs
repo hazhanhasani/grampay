@@ -91,7 +91,17 @@ try {
     success: true, invoice_id: 123456, amount: 1000000, final_amount: 1002000,
     status: "PENDING", payment_link: "https://blupal.top/payment/abc", mode: "live"
   }), { status: 200, headers: { "content-type": "application/json" } });
-  await assert.rejects(() => createBlupalInvoice(liveEnv, 1000000), /blupal_invalid_invoice_create_response/);
+  await assert.rejects(async () => {
+    try { await createBlupalInvoice(liveEnv, 1000000); }
+    catch (error) {
+      assert.equal(error instanceof BlupalApiError, true);
+      assert.equal(error.providerInvoiceId, "123456");
+      assert.equal(error.responseCardNumber, "6219861012345678");
+      assert.equal(error.responseFinalAmountIrr, null);
+      assert.match(error.code, /final_amount_suffix_out_of_range/);
+      throw error;
+    }
+  }, /blupal_invalid_invoice_create_response/);
 
   globalThis.fetch = async () => { throw new Error("network unavailable"); };
   await assert.rejects(async () => {
