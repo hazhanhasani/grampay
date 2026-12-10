@@ -129,8 +129,8 @@ async function privateJson(url, options = {}) {
       redirect: "error",
       signal: AbortSignal.timeout(8000)
     });
-  } catch {
-    throw new Error("bitpin_network_unavailable");
+  } catch (error) {
+    throw new Error("bitpin_network_unavailable:" + classifyFetchFailure(error));
   }
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
