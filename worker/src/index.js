@@ -1848,7 +1848,7 @@ async function route(request, env) {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
     const result = await env.DB.prepare(
-      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr," +
+      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr,i.payment_provider_error," +
       "i.payout_wallet_id,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.notes AS payout_notes,m.display_name AS merchant_name " +
       "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id ORDER BY i.created_at DESC LIMIT 100"
     ).all();
@@ -1904,15 +1904,19 @@ async function route(request, env) {
 
 export default {
   async scheduled(controller, env, ctx) {
-    const tasks = Promise.allSettled([
-      processWebhookDeliveries(env),
-      processPendingBluPalInvoices(env)
-    ]).then(results => {
+    const tasks = withRuntimeIntegrationConfig(env).then(runtimeEnv =>
+      Promise.allSettled([
+        processWebhookDeliveries(runtimeEnv),
+        processPendingBluPalInvoices(runtimeEnv)
+      ])
+    ).then(results => {
       for (const result of results) {
         if (result.status === "rejected") {
           console.error("GRAM_PAY_SCHEDULED_TASK_FAILED", String(result.reason?.message || "unknown").slice(0, 120));
         }
       }
+    }).catch(error => {
+      console.error("GRAM_PAY_SCHEDULED_CONFIG_FAILED", String(error?.message || "unknown").slice(0, 120));
     });
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(tasks);
     else await tasks;
