@@ -3,13 +3,14 @@
 ## Production boundaries
 
 - Bitpin is used only to retrieve the public GRAM/IRT market quote. No private Bitpin API key or secret is required, stored, authenticated, or used. Legacy Bitpin private credentials are removed from the encrypted integration settings at runtime.
-- BluPal Live invoice creation is independently gated by the server-side Live API key and the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch. It does not depend on Bitpin private trading or a TON payout adapter.
+- BluPal Live invoice creation is gated by the server-side Live API key, the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch, a valid public Bitpin market configuration, and a verified merchant destination wallet. It does not depend on a separate bank-statement adapter, Bitpin private trading, a TON treasury private key, or automated TON signing.
 - BluPal's hosted payment URL is discarded. Customers remain on the GRAM PAY-branded checkout page and see only GRAM PAY payment instructions.
 - Provider callbacks are untrusted notifications. The Worker re-queries the provider invoice and checks Live mode, PAID status, original/final amount and transaction ID before recording a verified fiat payment.
 - A verified fiat payment is not the same as a completed GRAM transfer. On-chain credit/payout status must be tracked separately.
-- TON deposit monitoring and automated withdrawal signing remain disabled. The operator sends GRAM manually from an external wallet and records the transaction hash in the admin panel; the Worker never signs or broadcasts the transfer.
+- TON deposits and withdrawals are handled manually outside GRAM PAY. The operator sends GRAM from an external wallet and records the transaction hash in the admin panel; the Worker never signs or broadcasts the transfer. TON RPC testing is optional and is not a prerequisite for this manual workflow.
 - No simulated invoice, payment, exchange order, deposit or payout is fabricated.
 - A timeout during invoice creation is treated as an unknown outcome; the local invoice is placed under review and is not blindly re-created because BluPal's create endpoint does not document an idempotency key.
+- Pending BluPal invoices are re-queried by the one-minute scheduled Worker as a recovery path if a provider webhook is delayed or missed.
 - Telegram login requires `TELEGRAM_BOT_TOKEN`; webhook registration also requires `TELEGRAM_WEBHOOK_SECRET`.
 - Admin privileges are granted only to numeric IDs in server-side `ADMIN_TELEGRAM_IDS`.
 
