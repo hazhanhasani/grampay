@@ -13,7 +13,9 @@ All routes return JSON unless the route serves the Mini App. The operating mode 
 | GET | `/pay/{token}` | Public | GRAM PAY-branded customer payment page |
 | GET | `/api/v1/public/invoices/{token}` | Public | Read invoice instructions and payment status |
 | GET | `/health` | Public | Worker and D1 health |
+| GET | `/api/v1` | Public | API root and documentation link |
 | GET | `/api/v1/status` | Public | Service identity and mode |
+| GET | `/api/v1/webhooks/blupal` | Public | Read-only callback health check; actual callbacks use POST |
 | GET | `/api/v1/public/config` | Public | Public feature flags |
 | GET | `/api/v1/public/market/gram` | Public | Read-only GRAM/IRT market quote from Bitpin |
 | POST | `/api/v1/auth/telegram` | Telegram initData | Validate Telegram launch data and issue a session |
