@@ -62,11 +62,14 @@ The request amount is supplied in integer Toman and converted to Rial (`amount_t
 
 All admin routes require an authenticated session whose role is `admin`.
 
+The integration test endpoint never creates a test invoice, places an exchange order, broadcasts a TON transaction or changes a provider setting. BluPal is checked against the latest existing provider invoice (if one exists); Bitpin checks the public GRAM/IRT market feed; TON checks the TON Center API v2 mainnet block endpoint. Telegram bot and webhook status is read through `/api/v1/admin/telegram/webhook`. Bank credentials remain informational until a bank adapter is implemented.
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/v1/admin/overview` | Operational counts and mode flags |
 | GET | `/api/v1/admin/settings` | Non-secret system settings |
 | GET | `/api/v1/admin/integrations` | Provider readiness, credential-presence flags and missing adapter checklist |
+| POST | `/api/v1/admin/integrations/test` | Read-only connection checks for BluPal, Bitpin market data and TON Center mainnet RPC |
 | GET | `/api/v1/admin/merchants` | Merchant directory |
 | GET | `/api/v1/admin/invoices` | Invoice directory |
 | GET | `/api/v1/admin/bank-transactions` | Bank transaction feed |
@@ -96,7 +99,7 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields, and re
 - Live exchange orders and GRAM withdrawals are not enabled.
 - The provider's `payment.completed` webhook is only a notification. The Worker performs a server-side invoice status lookup using its secret API key, then checks live mode, PAID status, original amount, exact final amount and transaction ID before updating the invoice.
 - The provider documentation does not specify a signed webhook header. The callback body is therefore never accepted as proof of payment.
-- No endpoint can place a Bitpin order or sign a TON payout in this release. The UI displays the actual production-integration readiness state.
+- No endpoint can place a Bitpin order or sign a TON payout in this release. The TON RPC test is read-only and uses an optional server-side `TON_RPC_API_KEY` secret; the treasury private key is never used by the connection test. The UI displays the actual production-integration readiness state.
 - Telegram login remains unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
 - Telegram webhook setup is available only to an authenticated admin and requires `TELEGRAM_WEBHOOK_SECRET` as a Worker secret.
 - The admin setup endpoint verifies that the configured bot token belongs to `@grammpayrbot` before calling Telegram's `setWebhook`, `setChatMenuButton`, and `setMyCommands` methods.
