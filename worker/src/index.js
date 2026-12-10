@@ -1238,6 +1238,12 @@ async function createMerchantInvoice(request, env) {
       }
       return json({ ok: true, duplicate: true, invoice: invoiceViewForRequest(raced,request) });
     }
+    if (externalId) {
+      const racedExternal = await env.DB.prepare(
+        "SELECT id FROM invoices WHERE merchant_id=? AND external_id=? LIMIT 1"
+      ).bind(context.merchant.merchant_id,externalId).first();
+      if (racedExternal) return json({ ok: false, error: "external_id_already_used" }, 409);
+    }
     throw error;
   }
   let providerInvoice;
