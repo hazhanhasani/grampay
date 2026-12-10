@@ -1,23 +1,51 @@
-# GRAM PAY API — Bootstrap Contract
+# GRAM PAY API
 
-All routes return JSON. The Worker is currently in simulation mode.
+All routes return JSON unless the route serves the Mini App. The platform is currently in simulation mode.
+
+## Public and authentication routes
 
 | Method | Path | Access | Purpose |
 |---|---|---|---|
-| GET | `/` | Public | Service identity |
-| GET | `/health` | Public | D1 connectivity |
-| GET | `/api/v1/public/config` | Public | App settings and feature flags |
-| POST | `/api/v1/auth/telegram` | Telegram initData | Validate Telegram launch data and issue a session |
-| GET | `/api/v1/me` | Bearer session | Current user |
-| GET | `/api/v1/admin/overview` | Admin | Initial operational counts |
-| GET | `/api/v1/admin/settings` | Admin | Non-secret system settings |
-| POST | `/api/v1/webhooks/telegram` | Telegram webhook secret | Store update idempotently |
+| GET | `/` | Public | Custom GRAM PAY Mini App |
+| GET | `/app` | Public | Mini App alias |
+| GET | `/health` | Public | Worker and D1 health |
+| GET | `/api/v1/status` | Public | Service identity and mode |
+| GET | `/api/v1/public/config` | Public | Product settings and feature flags |
+| POST | `/api/v1/auth/telegram` | Telegram initData | Validate Telegram launch data and issue a server session |
+| GET | `/api/v1/me` | Bearer session | Current authenticated user |
+| POST | `/api/v1/webhooks/telegram` | Telegram webhook secret | Store Telegram updates idempotently |
+
+## Central admin routes
+
+All admin routes require an authenticated session whose role is `admin`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/admin/overview` | Operational counts and mode flags |
+| GET | `/api/v1/admin/settings` | Non-secret system settings |
+| GET | `/api/v1/admin/merchants` | Merchant directory |
+| GET | `/api/v1/admin/invoices` | Invoice directory |
+| GET | `/api/v1/admin/bank-transactions` | Bank transaction feed |
+| GET | `/api/v1/admin/settlements` | Settlement batch directory |
+| GET | `/api/v1/admin/audit-logs` | Audit event feed |
+
+List endpoints return up to 100 latest records. They are read-only in this bootstrap release.
 
 ## Telegram authentication
+
 Request body:
+
 ```json
 { "initData": "query_id=...&user=...&auth_date=...&hash=..." }
 ```
-The Worker validates the HMAC signature and rejects initData older than five minutes.
 
-Invoice creation, bank confirmation, live pricing, exchange order placement, and withdrawals are deliberately not exposed yet.
+The Worker validates Telegram's HMAC signature, rejects duplicate fields, and rejects initData older than five minutes. A random server-side session token is returned only after successful validation. The token hash, not the plaintext token, is stored in D1.
+
+## Current restrictions
+
+- Merchant invoice creation is not enabled.
+- Bank statement ingestion and automatic payment matching are not enabled.
+- Live exchange orders and GRAM withdrawals are not enabled.
+- No endpoint can move customer funds in this bootstrap release.
+- Telegram login remains unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
+- Admin access requires the numeric Telegram user ID to be configured in the Worker secret `ADMIN_TELEGRAM_IDS`.
