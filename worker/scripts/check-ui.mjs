@@ -26,7 +26,7 @@ if (!APP_HTML.includes('id="adminIntegrationsContent"') || !APP_HTML.includes('i
 if (APP_HTML.includes("SIMULATION MODE") || APP_HTML.includes("حالت شبیه‌سازی") || APP_HTML.includes("simulation mode")) {
   throw new Error("Stale simulation-mode copy remains in the Mini App.");
 }
-const checkoutScript = [...CHECKOUT_HTML.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)];
+const checkoutScript = [...CHECKOUT_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 if (checkoutScript.length !== 1) throw new Error("Expected one checkout page script.");
 new Function(checkoutScript[0][1]);
 if (/blupal|بلوپال/i.test(CHECKOUT_HTML)) throw new Error("Provider branding must not appear on customer checkout.");
