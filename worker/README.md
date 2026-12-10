@@ -20,7 +20,7 @@ The Worker supports Telegram authentication, merchant onboarding, admin review, 
 - `BLUPAL_API_KEY` — BluPal Live API key. Keep it server-side; never expose it to the Mini App.
 
 ### BluPal collection settings
-- `BLUPAL_LIVE_PAYMENTS_ENABLED` — explicit boolean switch for live invoice creation. Leave false until the full fiat-to-GRAM fulfilment and ledger flow is ready for a controlled launch.
+- `BLUPAL_LIVE_PAYMENTS_ENABLED` — explicit boolean switch for live invoice creation. Enable only after the Live key is verified against an existing Live invoice, the callback is registered, the Bitpin public quote works and the manual GRAM settlement process is ready for a controlled low-value test.
 - Callback/Webhook URL: `https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/webhooks/blupal`. This is a server-to-server notification endpoint, not a customer redirect.
 - `BLUPAL_TEST_INVOICE_ID` — optional existing Live invoice ID for a read-only API status check. The connection test never creates an invoice.
 
@@ -29,16 +29,15 @@ The Worker supports Telegram authentication, merchant onboarding, admin review, 
 - `BITPIN_MARKET_SYMBOL` — optional; defaults to `GRAM_IRT`.
 - No Bitpin API key or secret is required. The Worker does not authenticate to Bitpin, access private account data, place orders, deposit or withdraw assets. Legacy private Bitpin credentials are removed from the encrypted integration settings.
 
-### TON and treasury settings
-- `TON_RPC_URL` — optional TON Center API v2 mainnet URL.
-- `TON_RPC_API_KEY` — optional TON Center API key.
-- `TON_TREASURY_ADDRESS` — treasury address, once the custody and deposit attribution design is approved.
-- Do not place an unrestricted hot-wallet private key in browser code or ordinary Worker variables. Automated TON withdrawals require an isolated signer or managed custody service, strict limits and independent security review.
-- TON deposit monitoring and automated withdrawal signing are not enabled in this release.
+### TON manual settlement
+- Merchant destination TON addresses are registered in the Mini App and require admin verification. Memo/Comment is optional.
+- The operator sends GRAM manually from an external wallet after BluPal confirms the fiat payment, then records the transaction hash in the admin panel.
+- No treasury private key, automatic withdrawal signer or automated TON deposit monitor is required in this release.
+- `TON_RPC_URL` and `TON_RPC_API_KEY` are optional and used only for read-only network diagnostics; they do not enable transfers.
 
 ### Other settings
-- `BANK_PROVIDER`, `BANK_API_BASE`, `BANK_API_TOKEN`, `BANK_ACCOUNT_ID`, `ZIBAL_ACCESS_TOKEN`, and `ZIBAL_ACCOUNT_NUMBER` are reserved for a future bank adapter. Bank statement ingestion and automated bank matching are not enabled.
-- `LIVE_OPERATIONS_ENABLED` and `TON_LIVE_PAYOUTS_ENABLED` remain safety switches; do not enable them before the TON deposit and payout adapters pass a production review.
+- The separate bank/Zibal fields are reserved for future integrations and are not required for BluPal payment verification.
+- `LIVE_OPERATIONS_ENABLED` and `TON_LIVE_PAYOUTS_ENABLED` are obsolete for this manual-settlement release and are ignored/removed from stored integration configuration.
 - `ALLOWED_ORIGINS` is a comma-separated list of exact origins if the Mini App is served from a separate frontend.
 
 ## Merchant API and webhooks
@@ -61,6 +60,6 @@ The reproducible schema is in `cloudflare/migrations/`. Apply migrations in orde
 
 Merchant destination wallets are mainnet TON addresses. Memo/Comment is optional and stored separately. New wallets start as pending and require admin review. A verified wallet does not itself trigger an on-chain transfer.
 
-A BluPal `payment.completed` callback is only a notification. The Worker performs a fresh server-to-server invoice lookup and verifies Live mode, PAID status, exact amounts and transaction ID. A verified fiat payment is not the same as a completed GRAM transfer.
+A BluPal `payment.completed` callback is only a notification. The Worker performs a fresh server-to-server invoice lookup and verifies Live mode, PAID status, exact amounts and transaction ID. A verified fiat payment is not the same as a completed GRAM transfer. An admin must send GRAM manually and record the TON transaction hash before the invoice becomes completed; this record is an operator attestation, not an automatic on-chain verification.
 
 Never commit bot tokens, BluPal credentials, API keys, webhook secrets, treasury signer material or bank credentials.
