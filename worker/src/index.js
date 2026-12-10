@@ -428,7 +428,7 @@ function integrationReadiness(env) {
     live_operations_enabled: false,
     can_accept_payments: false,
     bank: { provider: bankProvider || null, credentials_present: bankCredentialsPresent, adapter_implemented: false, configured: false },
-    bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, adapter_implemented: true, private_trading_ready: false },
+    bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, market_data_adapter_implemented: true, private_trading_adapter_implemented: false, private_trading_ready: false },
     treasury: { credentials_present: treasuryCredentialsPresent, adapter_implemented: false, configured: false, network: "TON", asset: "GRAM" },
     live_switch_enabled: liveSwitch,
     missing: [
