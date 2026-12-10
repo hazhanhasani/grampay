@@ -1,0 +1,19 @@
+name: GRAM PAY Worker checks
+
+on:
+  push:
+    branches: ["main", "bootstrap/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  worker-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Worker and Mini App
+        working-directory: worker
+        run: npm run check
