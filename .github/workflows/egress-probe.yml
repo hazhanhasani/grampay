@@ -10,10 +10,10 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe Bitpin market and orderbook endpoints
+      - name: Run exact Bitpin adapter read-only
         run: |
           set -eu
-          curl --silent --show-error --fail-with-body --max-time 30 -D /tmp/probe-headers.txt \
-            'https://gram-pay-egress-probe.hazhanhasani4268.workers.dev/?check=orderbook' \
+          curl --silent --show-error --fail-with-body --max-time 25 -D /tmp/adapter-headers.txt \
+            'https://gram-pay-egress-probe.hazhanhasani4268.workers.dev/?check=adapter' \
             | python3 -m json.tool
-          cat /tmp/probe-headers.txt
+          cat /tmp/adapter-headers.txt
