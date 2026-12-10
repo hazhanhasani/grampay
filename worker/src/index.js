@@ -400,8 +400,8 @@ async function telegramWebhook(request, env) {
   try {
     const message = update.message;
     const text = String(message && message.text || "").trim();
-    const command = text.split(/\\s+/)[0].split("@")[0].toLowerCase();
-    const startPayload = text.split(/\\s+/)[1] || "";
+    const command = text.split(/\s+/)[0].split("@")[0].toLowerCase();
+    const startPayload = text.split(/\s+/)[1] || "";
     if (message && message.chat && message.chat.id && message.chat.type === "private") {
       const pageForCommand = {
         "/invoice": "invoices",
@@ -419,9 +419,9 @@ async function telegramWebhook(request, env) {
       const openButton = { inline_keyboard: [[{ text: "🚀 ورود به GRAM PAY", web_app: { url: appUrl.toString() } }]] };
       let replyText = "";
       if (command === "/start") {
-        replyText = "به GRAM PAY خوش آمدید 💎\\n\\nدرگاه پرداخت و زیرساخت مدیریت دارایی GRAM. برای ورود امن به پنل، دکمه زیر را بزنید.";
+        replyText = "به GRAM PAY خوش آمدید 💎\n\nدرگاه پرداخت و زیرساخت مدیریت دارایی GRAM. برای ورود امن به پنل، دکمه زیر را بزنید.";
       } else if (command === "/help") {
-        replyText = "راهنمای GRAM PAY 💎\\n\\n/start — ورود به سامانه\\n/status — وضعیت حساب و پذیرندگی\\n/invoice — ایجاد و پیگیری فاکتور\\n/wallet — مدیریت کیف پول TON\\n/api — کلیدهای API و وب‌هوک‌ها";
+        replyText = "راهنمای GRAM PAY 💎\n\n/start — ورود به سامانه\n/status — وضعیت حساب و پذیرندگی\n/invoice — ایجاد و پیگیری فاکتور\n/wallet — مدیریت کیف پول TON\n/api — کلیدهای API و وب‌هوک‌ها";
       } else if (command === "/status") {
         const telegramId = String(message.from?.id || message.chat.id);
         const user = await env.DB.prepare(
@@ -430,9 +430,9 @@ async function telegramWebhook(request, env) {
         if (!user || user.status !== "active") {
           replyText = "حساب شما هنوز در GRAM PAY ثبت یا فعال نشده است. ابتدا از دکمه زیر وارد Mini App شوید.";
         } else if (user.role === "admin") {
-          replyText = "وضعیت حساب: مدیر سامانه فعال است.\\nهسته GRAM PAY و پنل مدیریت در دسترس هستند.";
+          replyText = "وضعیت حساب: مدیر سامانه فعال است.\nهسته GRAM PAY و پنل مدیریت در دسترس هستند.";
         } else if (user.role === "merchant") {
-          replyText = "وضعیت حساب: پذیرندگی فعال است.\\nبرای مشاهده فاکتورها، کیف پول و API از پنل GRAM PAY استفاده کنید.";
+          replyText = "وضعیت حساب: پذیرندگی فعال است.\nبرای مشاهده فاکتورها، کیف پول و API از پنل GRAM PAY استفاده کنید.";
         } else {
           const application = await env.DB.prepare(
             "SELECT status FROM merchant_applications WHERE user_id=? ORDER BY created_at DESC LIMIT 1"
@@ -440,7 +440,7 @@ async function telegramWebhook(request, env) {
           const statusText = application?.status === "pending" ? "درخواست پذیرندگی در انتظار بررسی مدیر است."
             : application?.status === "rejected" ? "درخواست قبلی رد شده است؛ می‌توانید از داخل Mini App آن را اصلاح و دوباره ارسال کنید."
             : "هنوز درخواست پذیرندگی ثبت نشده است.";
-          replyText = "وضعیت حساب: فعال\\n" + statusText;
+          replyText = "وضعیت حساب: فعال\n" + statusText;
         }
       } else if (page !== "dashboard") {
         const titles = { invoices: "فاکتورها و پرداخت‌ها", wallet: "کیف پول TON", developers: "مرکز توسعه‌دهندگان" };
