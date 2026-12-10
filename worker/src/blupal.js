@@ -14,6 +14,7 @@ export class BlupalApiError extends Error {
     this.responseFinalAmountIrr = Number.isSafeInteger(details.responseFinalAmountIrr) ? details.responseFinalAmountIrr : null;
     this.responseStatus = details.responseStatus || null;
     this.responseMode = details.responseMode || null;
+    this.responseCardNumber = /^\d{16}$/.test(String(details.responseCardNumber || "")) ? String(details.responseCardNumber) : null;
   }
 }
 
@@ -104,7 +105,8 @@ export async function createBlupalInvoice(env, amountIrr) {
       responseAmountIrr: Number.isSafeInteger(amount) ? amount : null,
       responseFinalAmountIrr: finalAmountValid ? finalAmount : null,
       responseStatus: status || null,
-      responseMode: mode || null
+      responseMode: mode || null,
+      responseCardNumber: cardNumber
     };
     console.warn("GRAM_PAY_BLUPAL_CREATE_RESPONSE_REJECTED", JSON.stringify({
       expectedAmountIrr: amountIrr,
