@@ -15,6 +15,7 @@ All routes return JSON unless the route serves the Mini App. The platform is in 
 | POST | `/api/v1/auth/telegram` | Telegram initData | Validate Telegram launch data and issue a server session |
 | GET | `/api/v1/me` | Bearer session | Current authenticated user |
 | POST | `/api/v1/webhooks/telegram` | Telegram webhook secret | Store Telegram updates idempotently |
+| POST | `/api/v1/webhooks/blupal` | Public provider callback; verified server-to-server | Re-query BluPal invoice status before recording a payment |
 
 ## Merchant onboarding routes
 
@@ -27,6 +28,16 @@ All routes return JSON unless the route serves the Mini App. The platform is in 
 | POST | `/api/v1/admin/merchant-applications/{id}/reject` | Admin session | Reject an application with an optional review note and notify the applicant |
 
 A newly authenticated Telegram account is not granted merchant access automatically. It must submit a merchant application and remain in a restricted pending state until an administrator approves it. Rejected applicants may edit and resubmit their application. Existing administrators and merchants with an active merchant membership bypass the application gate.
+
+## Merchant invoice routes
+
+| Method | Path | Access | Purpose |
+|---|---|---|---|
+| GET | `/api/v1/merchant/invoices` | Merchant session | List the current merchant's BluPal invoices and live-readiness state |
+| POST | `/api/v1/merchant/invoices` | Owner/admin/finance membership | Create a locally idempotent invoice and request a BluPal payment invoice |
+| POST | `/api/v1/merchant/invoices/{id}/refresh` | Merchant session | Re-query BluPal status for an invoice owned by the current merchant |
+
+The request amount is supplied in integer Toman and converted to Rial (`amount_toman * 10`) before calling BluPal. The provider returns an exact `final_amount` in Rial, which may include a random 0–999 Rial suffix. That exact integer is stored separately and must be paid as shown; the suffix is not added to the merchant's GRAM amount. The invoice quote is locked for ten minutes. BluPal live invoices do not advertise an expiry, so payments arriving after the internal quote expiry are recorded for review rather than automatically converted.
 
 ## Central admin routes
 
@@ -61,10 +72,12 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields, and re
 
 - The public Bitpin market adapter reads the configured `GRAM_IRT` order book only. It does not place orders and returns an explicit error if that market is missing, suspended or has no valid book.
 
-- Merchant invoice creation is not enabled.
+- BluPal live invoice creation is implemented but remains fail-closed until the live key, explicit collection switch, private Bitpin trading adapter, TON payout adapter and global live switch are all ready.
 - Bank statement ingestion and automatic payment matching are not enabled.
 - Live exchange orders and GRAM withdrawals are not enabled.
-- No endpoint can move customer funds in this release. The UI no longer presents a simulation mode; it displays the actual production-integration readiness state.
+- A BluPal `payment.completed` webhook is only a notification. The Worker performs `GET /api/v1/invoices/{invoice_id}` using the server-side `BLUPAL_API_KEY`, then checks `mode`, `status`, original amount, exact final amount and provider transaction ID before updating the invoice.
+- BluPal's documentation does not describe a signed webhook header. The callback body is therefore never accepted as proof of payment.
+- No endpoint can place a Bitpin order or sign a TON payout in this release. The UI displays the actual production-integration readiness state.
 - Telegram login remains unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
 - Telegram webhook setup is available only to an authenticated admin and requires `TELEGRAM_WEBHOOK_SECRET` as a Worker secret.
 - The admin setup endpoint verifies that the configured bot token belongs to `@grammpayrbot` before calling Telegram's `setWebhook`, `setChatMenuButton`, and `setMyCommands` methods.
