@@ -44,8 +44,9 @@ if (!APP_HTML.includes("/api/v1/admin/integrations/test")) {
 if (!APP_HTML.includes("network_forbidden") || !APP_HTML.includes("دسترسی TON Center از این سرور رد شد")) {
   throw new Error("TON network-forbidden guidance is missing from integration diagnostics.");
 }
-if (!APP_HTML.includes("شناسه یک فاکتور Live موجود را در تنظیمات BluPal وارد کنید")) {
-  throw new Error("BluPal read-only invoice prerequisite is not actionable.");
+if (!APP_HTML.includes("شناسه فاکتور واقعی Live برای تأیید اتصال") ||
+    !APP_HTML.includes("صدور فاکتور قفل است")) {
+  throw new Error("BluPal Live verification prerequisite is not actionable.");
 }
 if (!APP_HTML.includes("ارتباط خروجی Worker با سرورهای Bitpin برقرار نشد") ||
     !APP_HTML.includes("ارتباط خروجی Worker با TON Center برقرار نشد") ||
