@@ -11,9 +11,9 @@ const INIT_MAX_AGE = 24 * 60 * 60;
 
 
 const INTEGRATION_CONFIG_SETTING_KEY = "integration_config_v1";
-const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","TON_TREASURY_PRIVATE_KEY","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
-const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","TON_LIVE_PAYOUTS_ENABLED"];
-const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","TON_LIVE_PAYOUTS_ENABLED"]);
+const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","TON_RPC_API_KEY","TELEGRAM_BOT_TOKEN"];
+const INTEGRATION_PLAIN_FIELDS = ["BLUPAL_TEST_INVOICE_ID","BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED"];
+const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED"]);
 function integrationBase64Encode(bytes){let binary="";for(let i=0;i<bytes.length;i+=1)binary+=String.fromCharCode(bytes[i]);return btoa(binary);}
 function integrationBase64Decode(value){const binary=atob(String(value||""));return Uint8Array.from(binary,character=>character.charCodeAt(0));}
 async function integrationConfigCryptoKey(env,usages){
@@ -43,12 +43,12 @@ async function writeStoredIntegrationConfig(env,config){
 async function withRuntimeIntegrationConfig(env){
  const runtimeEnv=Object.create(env);
  const config=await readStoredIntegrationConfig(env);
- let removedLegacyBitpinCredentials=false;
- for(const field of ["BITPIN_API_KEY","BITPIN_SECRET_KEY","BITPIN_LIVE_TRADING_ENABLED"]){
-  if(Object.prototype.hasOwnProperty.call(config,field)){delete config[field];removedLegacyBitpinCredentials=true;}
+ let removedLegacyCredentials=false;
+ for(const field of ["BITPIN_API_KEY","BITPIN_SECRET_KEY","BITPIN_LIVE_TRADING_ENABLED","TON_TREASURY_PRIVATE_KEY","TON_LIVE_PAYOUTS_ENABLED","LIVE_OPERATIONS_ENABLED"]){
+  if(Object.prototype.hasOwnProperty.call(config,field)){delete config[field];removedLegacyCredentials=true;}
   runtimeEnv[field]="";
  }
- if(removedLegacyBitpinCredentials)await writeStoredIntegrationConfig(env,config);
+ if(removedLegacyCredentials)await writeStoredIntegrationConfig(env,config);
  Object.assign(runtimeEnv,config);
  return runtimeEnv;
 }
@@ -1596,7 +1596,6 @@ async function adminTestIntegration(request, env) {
       return json({
         ok: true, provider, status: "connected", ...rpc,
         wallet_address_status: walletAddressStatus,
-        private_key_present: Boolean(String(env.TON_TREASURY_PRIVATE_KEY || "").trim()),
         payout_adapter_implemented: false
       });
     } catch (error) {
