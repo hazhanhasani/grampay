@@ -45,8 +45,8 @@ export const CHECKOUT_HTML = String.raw`<!doctype html>
   let language=(navigator.language||"fa").toLowerCase().startsWith("fa")?"fa":"en";
   let lastInvoice=null;
   const words={
-    fa:{eyebrow:"پرداخت امن",title:"پرداخت سفارش",order:"مبلغ سفارش",toman:"تومان",card:"شماره کارت مقصد",exact:"مبلغ دقیق واریز (ریال)",copy:"کپی",instructions:"از اپلیکیشن بانکی خود، مبلغ دقیق ریالی را به شماره کارت بالا واریز کنید. پس از پرداخت، وضعیت سفارش را از همین صفحه بررسی کنید.",refresh:"بررسی وضعیت پرداخت",loading:"در حال دریافت اطلاعات فاکتور…",pending:"فاکتور آماده پرداخت است. لطفاً مبلغ دقیق را واریز کنید.",paid:"پرداخت با موفقیت تأیید شد.",review:"وضعیت این پرداخت نیازمند بررسی پشتیبانی است.",expired:"مهلت این فاکتور به پایان رسیده است. لطفاً از پذیرنده فاکتور جدید دریافت کنید.",cancelled:"این فاکتور لغو شده است.",unavailable:"اطلاعات پرداخت در حال حاضر در دسترس نیست. با پذیرنده تماس بگیرید.",notFound:"فاکتور پیدا نشد یا لینک آن معتبر نیست.",copyDone:"کپی شد",foot:"پرداخت و پیگیری سفارش در محیط امن GRAM PAY",orderId:"شناسه سفارش"},
-    en:{eyebrow:"SECURE PAYMENT",title:"Complete your payment",order:"Order amount",toman:"Toman",card:"Recipient card number",exact:"Exact transfer amount (IRR)",copy:"Copy",instructions:"Transfer the exact rial amount to the card above using your banking app. Return to this page to check the payment status.",refresh:"Check payment status",loading:"Loading invoice details…",pending:"Your invoice is ready. Please transfer the exact amount shown.",paid:"Your payment has been confirmed.",review:"This payment requires a support review.",expired:"This invoice has expired. Please ask the merchant for a new invoice.",cancelled:"This invoice has been cancelled.",unavailable:"Payment details are currently unavailable. Contact the merchant.",notFound:"Invoice not found or the link is invalid.",copyDone:"Copied",foot:"Secure payment and order tracking by GRAM PAY",orderId:"Order ID"}
+    fa:{eyebrow:"پرداخت امن",title:"پرداخت سفارش",order:"مبلغ سفارش",toman:"تومان",card:"شماره کارت مقصد",exact:"مبلغ دقیق واریز (ریال)",copy:"کپی",instructions:"از اپلیکیشن بانکی خود، مبلغ دقیق ریالی را به شماره کارت بالا واریز کنید. پس از پرداخت، وضعیت سفارش را از همین صفحه بررسی کنید.",refresh:"بررسی وضعیت پرداخت",loading:"در حال دریافت اطلاعات فاکتور…",pending:"فاکتور آماده پرداخت است. لطفاً مبلغ دقیق را واریز کنید.",paid:"پرداخت ریالی تأیید شد؛ انتقال GRAM توسط مدیر در حال انجام است.",sent:"پرداخت و ارسال GRAM با موفقیت ثبت شد.",review:"وضعیت این پرداخت نیازمند بررسی پشتیبانی است.",expired:"مهلت این فاکتور به پایان رسیده است. لطفاً از پذیرنده فاکتور جدید دریافت کنید.",cancelled:"این فاکتور لغو شده است.",unavailable:"اطلاعات پرداخت در حال حاضر در دسترس نیست. با پذیرنده تماس بگیرید.",notFound:"فاکتور پیدا نشد یا لینک آن معتبر نیست.",copyDone:"کپی شد",foot:"پرداخت و پیگیری سفارش در محیط امن GRAM PAY",orderId:"شناسه سفارش"},
+    en:{eyebrow:"SECURE PAYMENT",title:"Complete your payment",order:"Order amount",toman:"Toman",card:"Recipient card number",exact:"Exact transfer amount (IRR)",copy:"Copy",instructions:"Transfer the exact rial amount to the card above using your banking app. Return to this page to check the payment status.",refresh:"Check payment status",loading:"Loading invoice details…",pending:"Your invoice is ready. Please transfer the exact amount shown.",paid:"Your fiat payment is confirmed; GRAM is awaiting manual transfer by the operator.",sent:"Your payment and GRAM transfer have both been recorded.",review:"This payment requires a support review.",expired:"This invoice has expired. Please ask the merchant for a new invoice.",cancelled:"This invoice has been cancelled.",unavailable:"Payment details are currently unavailable. Contact the merchant.",notFound:"Invoice not found or the link is invalid.",copyDone:"Copied",foot:"Secure payment and order tracking by GRAM PAY",orderId:"Order ID"}
   };
   function t(key){return words[language][key]||key;}
   function format(value){return new Intl.NumberFormat(language==="fa"?"fa-IR":"en-US").format(Number(value||0));}
@@ -55,7 +55,8 @@ export const CHECKOUT_HTML = String.raw`<!doctype html>
     $("eyebrow").textContent=t("eyebrow");$("title").textContent=t("title");$("orderAmountLabel").textContent=t("order");$("tomanUnit").textContent=t("toman");$("cardLabel").textContent=t("card");$("exactLabel").textContent=t("exact");$("copyCard").textContent=t("copy");$("copyAmount").textContent=t("copy");$("instructions").textContent=t("instructions");$("refresh").textContent=t("refresh");$("foot").textContent=t("foot");$("langToggle").textContent=language==="fa"?"EN":"فا";
     if(lastInvoice) render(lastInvoice);
   }
-  function statusMessage(state){
+  function statusMessage(state,delivery){
+    if(state==="paid"&&delivery==="sent")return t("sent");
     const map={pending:"pending",paid:"paid",review:"review",expired:"expired",cancelled:"cancelled",unavailable:"unavailable",not_found:"notFound"};
     return t(map[state]||"unavailable");
   }
@@ -64,7 +65,8 @@ export const CHECKOUT_HTML = String.raw`<!doctype html>
     $("loading").classList.add("hidden");
     $("payment").classList.toggle("hidden",!data.payment_available);
     $("status").classList.remove("hidden","paid","error");
-    $("status").textContent=statusMessage(data.status);
+    $("status").textContent=statusMessage(data.status,data.gram_delivery_status);
+    if(data.status==="paid"&&data.gram_delivery_status==="sent"&&data.payout_tx_hash){$("status").textContent+=" · TON TX: "+data.payout_tx_hash;}
     if(data.status==="paid") $("status").classList.add("paid");
     if(["review","expired","cancelled","unavailable","not_found"].includes(data.status)) $("status").classList.add("error");
     if(data.payment_available){
