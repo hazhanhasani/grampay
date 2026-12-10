@@ -89,7 +89,8 @@ try {
 
   globalThis.fetch = async () => new Response(JSON.stringify({
     success: true, invoice_id: 123456, amount: 1000000, final_amount: 1002000,
-    status: "PENDING", payment_link: "https://blupal.top/payment/abc", mode: "live"
+    status: "PENDING", payment_link: "https://blupal.top/payment/abc",
+    card_number: "6219861012345678", mode: "live"
   }), { status: 200, headers: { "content-type": "application/json" } });
   await assert.rejects(async () => {
     try { await createBlupalInvoice(liveEnv, 1000000); }
