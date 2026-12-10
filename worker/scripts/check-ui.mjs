@@ -19,6 +19,12 @@ for (const page of requiredPages) {
 if (!APP_HTML.includes('data-theme="dark"') || !APP_HTML.includes('id="mobileNav"')) {
   throw new Error("Theme or mobile navigation shell is missing.");
 }
+if (!APP_HTML.includes('id="adminIntegrationsContent"') || !APP_HTML.includes('id="refreshIntegrations"')) {
+  throw new Error("Production integration status panel is missing.");
+}
+if (APP_HTML.includes("SIMULATION MODE") || APP_HTML.includes("حالت شبیه‌سازی") || APP_HTML.includes("simulation mode")) {
+  throw new Error("Stale simulation-mode copy remains in the Mini App.");
+}
 const requiredOnboardingElements = [
   'id="merchantGate"',
   'id="merchantApplicationForm"',
