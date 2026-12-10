@@ -80,7 +80,10 @@ assert.ok(!bitpin.includes("BITPIN_API_KEY"));
 assert.ok(!bitpin.includes("BITPIN_SECRET_KEY"));
 assert.ok(!bitpin.includes("/api/v1/usr/authenticate/"));
 assert.ok(!bitpin.includes("/api/v1/wlt/wallets/"));
-assert.ok(index.includes('["BITPIN_API_KEY","BITPIN_SECRET_KEY","BITPIN_LIVE_TRADING_ENABLED"]'), "Legacy private Bitpin settings must be removed from encrypted configuration.");
+for (const legacySetting of ["BITPIN_API_KEY","BITPIN_SECRET_KEY","BITPIN_LIVE_TRADING_ENABLED","TON_TREASURY_PRIVATE_KEY","TON_LIVE_PAYOUTS_ENABLED","LIVE_OPERATIONS_ENABLED"]) {
+  assert.ok(index.includes(legacySetting), "Obsolete automated trading/signing setting must be purged: " + legacySetting);
+}
+assert.ok(!index.includes('"TON_TREASURY_PRIVATE_KEY","TON_RPC_API_KEY"'), "TON treasury private key must not be accepted or retained.");
 
 for (const command of ["/start", "/help", "/status", "/invoice", "/wallet", "/api"]) {
   assert.ok(index.includes(command), "Missing Telegram bot command: " + command);
