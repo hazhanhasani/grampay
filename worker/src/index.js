@@ -194,6 +194,51 @@ async function route(request, env) {
     const result = await env.DB.prepare("SELECT setting_key,setting_value FROM system_settings ORDER BY setting_key").all();
     return json({ ok: true, settings: result.results || [] });
   }
+  if (method === "GET" && path === "/api/v1/admin/merchants") {
+    const auth = await adminOnly(request, env);
+    if (auth.response) return auth.response;
+    const result = await env.DB.prepare(
+      "SELECT id,slug,display_name,legal_name,status,default_fee_ppm,default_spread_ppm,min_invoice_toman,max_invoice_toman,created_at,updated_at " +
+      "FROM merchants ORDER BY created_at DESC LIMIT 100"
+    ).all();
+    return json({ ok: true, merchants: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/admin/invoices") {
+    const auth = await adminOnly(request, env);
+    if (auth.response) return auth.response;
+    const result = await env.DB.prepare(
+      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,m.display_name AS merchant_name " +
+      "FROM invoices i JOIN merchants m ON m.id=i.merchant_id ORDER BY i.created_at DESC LIMIT 100"
+    ).all();
+    return json({ ok: true, invoices: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/admin/bank-transactions") {
+    const auth = await adminOnly(request, env);
+    if (auth.response) return auth.response;
+    const result = await env.DB.prepare(
+      "SELECT id,provider,provider_transaction_id,amount_toman,direction,status,occurred_at,payer_reference,matched_invoice_id,matched_at,created_at " +
+      "FROM bank_transactions ORDER BY occurred_at DESC LIMIT 100"
+    ).all();
+    return json({ ok: true, bank_transactions: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/admin/settlements") {
+    const auth = await adminOnly(request, env);
+    if (auth.response) return auth.response;
+    const result = await env.DB.prepare(
+      "SELECT b.id,b.merchant_id,m.display_name AS merchant_name,b.window_start,b.window_end,b.total_gram_nano,b.item_count,b.status,b.created_at,b.processed_at " +
+      "FROM settlement_batches b JOIN merchants m ON m.id=b.merchant_id ORDER BY b.window_start DESC LIMIT 100"
+    ).all();
+    return json({ ok: true, settlements: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/admin/audit-logs") {
+    const auth = await adminOnly(request, env);
+    if (auth.response) return auth.response;
+    const result = await env.DB.prepare(
+      "SELECT id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at " +
+      "FROM audit_logs ORDER BY created_at DESC LIMIT 100"
+    ).all();
+    return json({ ok: true, audit_logs: result.results || [] });
+  }
   if (method === "POST" && path === "/api/v1/webhooks/telegram") {
     try { return await telegramWebhook(request, env); }
     catch { return json({ ok: false, error: "webhook_processing_failed" }, 400); }
