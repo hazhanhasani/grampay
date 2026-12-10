@@ -1,7 +1,7 @@
 import { APP_HTML } from "./ui.js";
 import { CHECKOUT_HTML } from "./checkout.js";
 import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } from "./ton-address.js";
-import { getGramMarketQuote, bitpinCredentialStatus } from "./bitpin.js";
+import { getGramMarketQuote, bitpinCredentialStatus, testBitpinPrivateConnection } from "./bitpin.js";
 import { testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 const SERVICE = "gram-pay-api";
@@ -1008,19 +1008,32 @@ async function adminTestIntegration(request, env) {
   const provider = String(body?.provider || "").trim().toLowerCase();
 
   if (provider === "bitpin") {
-    try {
-      const quote = await getGramMarketQuote(env);
+    const [privateResult, marketResult] = await Promise.allSettled([
+      testBitpinPrivateConnection(env),
+      getGramMarketQuote(env)
+    ]);
+    const quote = marketResult.status === "fulfilled" ? marketResult.value : null;
+    const marketData = quote ? {
+      symbol: quote.symbol, buy_price: quote.buy_price, sell_price: quote.sell_price,
+      quote_currency: quote.quote_currency, observed_at: quote.observed_at
+    } : null;
+    if (privateResult.status === "fulfilled") {
       return json({
-        ok: true, provider, status: "connected", scope: "public_market_data",
-        quote: {
-          symbol: quote.symbol, buy_price: quote.buy_price, sell_price: quote.sell_price,
-          quote_currency: quote.quote_currency, observed_at: quote.observed_at
-        },
+        ok: true, provider, status: "connected",
+        private_api: { authenticated: true, wallet_count: privateResult.value.wallet_count },
+        market_data: marketData,
         private_trading_adapter_implemented: false
       });
-    } catch (error) {
-      return json({ ok: false, provider, status: "unreachable", error: String(error?.message || "bitpin_market_unavailable").slice(0, 100) }, 502);
     }
+    const code = String(privateResult.reason?.message || "bitpin_private_api_unavailable").slice(0, 100);
+    const status = code === "bitpin_credentials_missing" ? "credentials_missing"
+      : /http_(401|403)/.test(code) ? "authentication_failed"
+      : /http_429/.test(code) ? "rate_limited" : "unreachable";
+    const httpStatus = status === "credentials_missing" ? 409 : status === "authentication_failed" ? 401 : status === "rate_limited" ? 429 : 502;
+    return json({
+      ok: false, provider, status, error: code, market_data: marketData,
+      private_trading_adapter_implemented: false
+    }, httpStatus);
   }
 
   if (provider === "ton") {
