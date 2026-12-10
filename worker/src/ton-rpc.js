@@ -39,7 +39,9 @@ export async function testTonRpcConnection(env) {
       signal: AbortSignal.timeout(8000)
     });
   } catch (error) {
-    throw new Error("ton_rpc_network_unavailable:" + classifyFetchFailure(error));
+    const reason = classifyFetchFailure(error);
+    console.warn("GRAM_PAY_TON_RPC_FETCH_FAILURE", new URL(endpoint).hostname, reason);
+    throw new Error("ton_rpc_network_unavailable:" + reason);
   }
 
   const payload = await response.json().catch(() => null);
