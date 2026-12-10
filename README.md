@@ -9,7 +9,7 @@
 - Market pricing: Bitpin public GRAM/IRT market data only.
 - Merchant integration: scoped API keys and signed outgoing webhooks.
 - Telegram interface: Mini App plus bot commands for status, invoices, wallets and API.
-- TON deposits and withdrawals: automated on-chain monitoring/signing are not yet enabled; the treasury model and Jetton details must be configured and audited first.
+- TON settlement: manual by design in this release. After BluPal verifies the fiat payment, the operator sends GRAM from an external TON wallet and records the transaction hash in the admin panel. Automated on-chain deposit detection and signing are not enabled.
 - No simulated financial transactions or fabricated balances are generated.
 
 ## Repository
@@ -28,7 +28,7 @@
 ## Current implementation state
 The Worker supports Telegram authentication, merchant onboarding and admin review, GRAM PAY checkout, BluPal invoice creation/status verification, Bitpin public price lookup, merchant TON wallet registration, scoped merchant API keys, signed webhook endpoints and scheduled webhook retries.
 
-Live invoice creation requires a BluPal Live key and the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch. This invoice-collection gate is independent of Bitpin private trading and TON payouts. A verified fiat payment is not treated as an on-chain GRAM transfer. Automated TON deposit detection, withdrawal signing, final ledger crediting and end-to-end settlement are still separate launch blockers; do not use the system to accept customer funds until those flows are implemented and independently verified.
+Live invoice creation requires a BluPal Live key, the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch, a working public Bitpin GRAM/IRT quote and a verified merchant destination wallet. After server-side BluPal verification, an administrator manually sends the exact GRAM amount to the invoice's snapshotted TON address and records the transaction hash. The invoice is marked complete only after that admin action. Automated TON deposits, automated withdrawals and automatic balance crediting are intentionally out of scope. Before public launch, verify the BluPal key against an existing Live invoice, register the callback URL, and complete one controlled low-value end-to-end payment and manual transfer.
 
 ## Cloudflare resources
 - Worker: `gram-pay-api`
