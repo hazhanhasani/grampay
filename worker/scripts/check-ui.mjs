@@ -52,8 +52,11 @@ if (!APP_HTML.includes("ارتباط خروجی Worker با سرورهای Bitpi
     !APP_HTML.includes("هیچ فاکتور آزمایشی ساخته نشد")) {
   throw new Error("Persian provider network and BluPal diagnostic guidance is missing.");
 }
-for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBlupalTestInvoiceId"','id="cfgBitpinApiBase"','id="cfgBitpinMarketSymbol"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
+for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBlupalTestInvoiceId"','id="cfgBitpinApiBase"','id="cfgBitpinMarketSymbol"','id="cfgTonRpcUrl"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
   if (!APP_HTML.includes(element)) throw new Error("Missing admin integration control: " + element);
+}
+if (APP_HTML.includes('id="cfgTonPrivateKey"') || APP_HTML.includes('id="cfgTonPayoutEnabled"')) {
+  throw new Error("Manual TON settlement must not request a treasury private key or enable automated payouts.");
 }
 if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
   throw new Error("Telegram Mini App login recovery is missing.");
