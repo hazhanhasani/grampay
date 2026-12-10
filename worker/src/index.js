@@ -413,27 +413,30 @@ async function adminConfigureTelegram(request, env) {
 }
 function integrationReadiness(env) {
   const bankProvider = String(env.BANK_PROVIDER || "").trim().toLowerCase();
-  const bankConfigured = Boolean(
+  const bankCredentialsPresent = Boolean(
     bankProvider &&
     ((bankProvider === "zibal" && env.ZIBAL_ACCESS_TOKEN && env.ZIBAL_ACCOUNT_NUMBER) ||
      (bankProvider !== "zibal" && env.BANK_API_BASE && env.BANK_API_TOKEN && env.BANK_ACCOUNT_ID))
   );
-  const bitpin = bitpinCredentialStatus(env);
-  const treasuryConfigured = Boolean(env.TON_TREASURY_ADDRESS && env.TON_TREASURY_PRIVATE_KEY && env.TON_RPC_URL);
+  let bitpin;
+  try { bitpin = bitpinCredentialStatus(env); }
+  catch { bitpin = { configured: Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY), api_base_valid: false, market_symbol: String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT") }; }
+  const treasuryCredentialsPresent = Boolean(env.TON_TREASURY_ADDRESS && env.TON_TREASURY_PRIVATE_KEY && env.TON_RPC_URL);
   const liveSwitch = String(env.LIVE_OPERATIONS_ENABLED || "").toLowerCase() === "true";
-  const ready = bankConfigured && bitpin.configured && treasuryConfigured && liveSwitch;
   return {
-    mode: ready ? "production" : "production_setup_pending",
-    live_operations_enabled: ready,
-    can_accept_payments: ready,
-    bank: { provider: bankProvider || null, configured: bankConfigured },
-    bitpin: { credentials_configured: bitpin.configured, market_symbol: bitpin.market_symbol, api_base: bitpin.api_base },
-    treasury: { configured: treasuryConfigured, network: "TON", asset: "GRAM" },
+    mode: "production_setup_pending",
+    live_operations_enabled: false,
+    can_accept_payments: false,
+    bank: { provider: bankProvider || null, credentials_present: bankCredentialsPresent, adapter_implemented: false, configured: false },
+    bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, adapter_implemented: true, private_trading_ready: false },
+    treasury: { credentials_present: treasuryCredentialsPresent, adapter_implemented: false, configured: false, network: "TON", asset: "GRAM" },
     live_switch_enabled: liveSwitch,
     missing: [
-      ...(!bankConfigured ? ["bank_provider"] : []),
+      "bank_provider_adapter",
+      ...(!bankCredentialsPresent ? ["bank_provider_credentials"] : []),
       ...(!bitpin.configured ? ["bitpin_api_credentials"] : []),
-      ...(!treasuryConfigured ? ["ton_treasury"] : []),
+      "ton_treasury_signing_adapter",
+      ...(!treasuryCredentialsPresent ? ["ton_treasury_credentials"] : []),
       ...(!liveSwitch ? ["live_operations_switch"] : [])
     ]
   };
@@ -488,7 +491,7 @@ async function route(request, env) {
       ok: true, product: "GRAM PAY", asset_symbol: "GRAM", network_code: "TON",
       languages: ["fa", "en"], themes: ["light", "dark"], settlement_interval_minutes: 60,
       operating_mode: readiness.mode,
-      features: { invoices: readiness.can_accept_payments, bank_verification: readiness.bank.configured, live_exchange_orders: readiness.bitpin.credentials_configured, withdrawals: readiness.treasury.configured }
+      features: { market_data: true, invoices: false, bank_verification: false, live_exchange_orders: false, withdrawals: false }
     });
   }
   if (method === "GET" && path === "/api/v1/public/market/gram") {
