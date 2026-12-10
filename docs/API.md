@@ -1,5 +1,7 @@
 # GRAM PAY API
 
+**Production base URL:** `https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1`
+
 All routes return JSON unless the route serves the Mini App. The operating mode is derived from the actual configuration. Live fiat collection uses BluPal; Bitpin is a public GRAM/IRT price source only; GRAM transfers to merchants are performed manually by an administrator after provider-side payment verification.
 
 ## Public and authentication routes
