@@ -1348,7 +1348,7 @@ async function processPendingBluPalInvoices(env) {
     "SELECT * FROM invoices WHERE payment_provider='blupal' AND status='waiting_for_bank' " +
     "AND blupal_invoice_id IS NOT NULL AND created_at>=? " +
     "AND (blupal_last_checked_at IS NULL OR blupal_last_checked_at<=?) " +
-    "ORDER BY created_at ASC LIMIT 20"
+    "ORDER BY COALESCE(blupal_last_checked_at,'') ASC,created_at ASC LIMIT 20"
   ).bind(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString(), cutoff).all();
   for (const invoice of candidates.results || []) {
     const checkedAt = new Date().toISOString();
