@@ -1,9 +1,11 @@
 # Security and Operations
 
-## Bootstrap safety
-This is a foundation deployment, not a live payment gateway. Do not use it to receive customer funds.
-- Trading mode is fixed to `simulation`.
-- Bank verification, live exchange orders, and withdrawals are disabled.
+## Production-pending safety
+This is not yet a live payment gateway. Do not use it to receive customer funds.
+- Operating mode is `production_setup_pending`; financial operations fail closed.
+- No simulated invoice, bank payment, exchange order or payout is fabricated.
+- The Bitpin adapter is read-only and only retrieves public market data; it does not place orders or withdraw assets.
+- Bank verification, private exchange orders and TON payouts remain disabled until their adapters are implemented, configured and independently verified.
 - Telegram login is unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
 - Admin privileges are granted only to IDs in server-side `ADMIN_TELEGRAM_IDS`.
 
@@ -26,8 +28,9 @@ This is a foundation deployment, not a live payment gateway. Do not use it to re
 - Never infer bank payment confirmation from a screenshot or user assertion.
 
 ## Required before live use
-1. Contracted bank/provider API with authenticated transaction events and unique references.
-2. Written confirmation from the exchange about commercial API access and automated withdrawal/OTP handling.
-3. Legal/compliance review for collection, custody, conversion, and transfer flows.
-4. Independent review of ledger, idempotency, reconciliation, and key management.
-5. Staging simulations and a controlled production pilot.
+1. Select and contract a bank/provider API that can read the shared account statement or identified deposits and return unique transaction references.
+2. Configure Bitpin API credentials with a restricted IP allow-list; confirm GRAM/IRT market access, order permissions, withdrawal restrictions and OTP requirements.
+3. Implement and secure the TON treasury signing/payout adapter, including hot-wallet limits, cold reserve, replay protection and on-chain confirmation.
+4. Complete legal/compliance review for collection, custody, conversion and transfer flows.
+5. Independently review the double-entry ledger, idempotency, reconciliation, key management and recovery procedures.
+6. Complete provider-backed end-to-end tests and a controlled production pilot. Bitpin has no sandbox, so no live order or withdrawal is to be used as a test.
