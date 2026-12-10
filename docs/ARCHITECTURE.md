@@ -8,7 +8,7 @@
 - Merchant integration is provided through scoped API keys and signed outgoing webhooks.
 - The Telegram bot is the entry point to the Persian/English Mini App and supports account status, invoices, wallet and API deep links.
 - Pricing: GRAM quote locked at invoice creation with finite expiry.
-- Operating mode remains production-setup-pending until fiat collection, TON deposit attribution, signing, ledger crediting and withdrawal flows are independently verified.
+- Operating mode is `live_collection_manual_settlement` when the BluPal Live key, explicit collection switch and public Bitpin market configuration are present. Merchant invoices also require a verified destination wallet. The operator manually sends GRAM after provider-side payment verification and records the TON transaction hash. Automated TON deposits, signing and withdrawals are not part of this release.
 
 ## Cloudflare resources
 - D1 database: `gram-pay-db`
@@ -48,8 +48,9 @@
 - BluPal callbacks are untrusted notifications; the Worker performs a fresh invoice lookup and checks Live mode, PAID status, exact amounts and transaction ID.
 - Bitpin provides a public GRAM/IRT quote only. Invoice creation does not require Bitpin private trading or order-book depth.
 - Merchant API keys use explicit scopes: `invoices:read`, `invoices:create`, `wallets:read`, `wallets:write`.
-- Webhook delivery runs every minute with exponential retries, bounded attempts and HMAC-SHA256 signatures.
+- Webhook delivery and pending BluPal invoice reconciliation run every minute. Outgoing webhooks use exponential retries, bounded attempts and HMAC-SHA256 signatures.
+- Manual settlement is implemented: only an admin can record a unique TON transaction hash for a `bank_confirmed` invoice; the destination wallet and optional Memo/Comment are snapshotted at invoice creation.
 - Telegram commands `/start`, `/help`, `/status`, `/invoice`, `/wallet` and `/api` open the correct Mini App workflow.
 
 ## Still fail-closed / not implemented
-Automated TON deposit monitoring, Jetton transfer attribution, secure withdrawal signing, automated GRAM payouts, ledger crediting and end-to-end settlement. These require the confirmed GRAM Jetton master/decimals, treasury/deposit attribution model, confirmation threshold, isolated signer and withdrawal risk limits. The system must not claim a fiat payment has become an on-chain GRAM transfer until the on-chain transaction is confirmed.
+Automated TON deposit monitoring, Jetton transfer attribution, automated withdrawal signing, and on-chain balance indexing are not implemented. They are intentionally excluded from the manual-settlement release. The admin completion action records an operator-confirmed transaction hash; it does not independently inspect the blockchain or create an on-chain transfer. Never describe a fiat payment as GRAM delivered until the operator has actually sent GRAM and recorded the transaction hash.
