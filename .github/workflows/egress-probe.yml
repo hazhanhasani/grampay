@@ -1,0 +1,18 @@
+name: Temporary GRAM PAY egress probe
+on:
+  push:
+    branches:
+      - bootstrap/cloudflare-egress-check
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe temporary read-only Cloudflare Worker
+        run: |
+          set -eu
+          curl --silent --show-error --fail-with-body --max-time 25 \
+            https://gram-pay-egress-probe.hazhanhasani4268.workers.dev/ \
+            | python3 -m json.tool
