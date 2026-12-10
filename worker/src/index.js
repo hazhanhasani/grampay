@@ -400,19 +400,65 @@ async function telegramWebhook(request, env) {
   try {
     const message = update.message;
     const text = String(message && message.text || "").trim();
-    const command = text.split(" ")[0].split("@")[0].toLowerCase();
-    if (message && message.chat && message.chat.id && message.chat.type === "private" && (command === "/start" || command === "/help")) {
-      const appUrl = new URL("/", request.url).toString();
-      const isStart = command === "/start";
+    const command = text.split(/\\s+/)[0].split("@")[0].toLowerCase();
+    const startPayload = text.split(/\\s+/)[1] || "";
+    if (message && message.chat && message.chat.id && message.chat.type === "private") {
+      const pageForCommand = {
+        "/invoice": "invoices",
+        "/wallet": "wallet",
+        "/api": "developers",
+        "invoice": "invoices",
+        "wallet": "wallet",
+        "api": "developers",
+        "invoices": "invoices",
+        "developers": "developers"
+      };
+      const page = pageForCommand[command] || (command === "/start" ? pageForCommand[startPayload.toLowerCase()] : null) || "dashboard";
+      const appUrl = new URL("/", request.url);
+      appUrl.searchParams.set("page", page);
+      const openButton = { inline_keyboard: [[{ text: "🚀 ورود به GRAM PAY", web_app: { url: appUrl.toString() } }]] };
+      let replyText = "";
+      if (command === "/start") {
+        replyText = "به GRAM PAY خوش آمدید 💎\\n\\nدرگاه پرداخت و زیرساخت مدیریت دارایی GRAM. برای ورود امن به پنل، دکمه زیر را بزنید.";
+      } else if (command === "/help") {
+        replyText = "راهنمای GRAM PAY 💎\\n\\n/start — ورود به سامانه\\n/status — وضعیت حساب و پذیرندگی\\n/invoice — ایجاد و پیگیری فاکتور\\n/wallet — مدیریت کیف پول TON\\n/api — کلیدهای API و وب‌هوک‌ها";
+      } else if (command === "/status") {
+        const telegramId = String(message.from?.id || message.chat.id);
+        const user = await env.DB.prepare(
+          "SELECT id,role,status FROM app_users WHERE telegram_id=? LIMIT 1"
+        ).bind(telegramId).first();
+        if (!user || user.status !== "active") {
+          replyText = "حساب شما هنوز در GRAM PAY ثبت یا فعال نشده است. ابتدا از دکمه زیر وارد Mini App شوید.";
+        } else if (user.role === "admin") {
+          replyText = "وضعیت حساب: مدیر سامانه فعال است.\\nهسته GRAM PAY و پنل مدیریت در دسترس هستند.";
+        } else if (user.role === "merchant") {
+          replyText = "وضعیت حساب: پذیرندگی فعال است.\\nبرای مشاهده فاکتورها، کیف پول و API از پنل GRAM PAY استفاده کنید.";
+        } else {
+          const application = await env.DB.prepare(
+            "SELECT status FROM merchant_applications WHERE user_id=? ORDER BY created_at DESC LIMIT 1"
+          ).bind(user.id).first();
+          const statusText = application?.status === "pending" ? "درخواست پذیرندگی در انتظار بررسی مدیر است."
+            : application?.status === "rejected" ? "درخواست قبلی رد شده است؛ می‌توانید از داخل Mini App آن را اصلاح و دوباره ارسال کنید."
+            : "هنوز درخواست پذیرندگی ثبت نشده است.";
+          replyText = "وضعیت حساب: فعال\\n" + statusText;
+        }
+      } else if (page !== "dashboard") {
+        const titles = { invoices: "فاکتورها و پرداخت‌ها", wallet: "کیف پول TON", developers: "مرکز توسعه‌دهندگان" };
+        replyText = "برای ورود مستقیم به بخش «" + titles[page] + "» دکمه زیر را بزنید.";
+      } else {
+        replyText = "دستور را نشناختم. برای مشاهده راهنما از /help استفاده کنید.";
+      }
       await telegramApi(env, "sendMessage", {
         chat_id: message.chat.id,
-        text: isStart
-          ? "به GRAM PAY خوش آمدید 💎\n\nدرگاه هوشمند پرداخت و مدیریت تراکنش‌ها. برای ورود به پنل، دکمه زیر را بزنید."
-          : "برای ورود به پنل GRAM PAY از دکمه زیر استفاده کنید. در صورت نیاز، راهنمای سامانه از داخل پنل در دسترس است.",
-        reply_markup: {
-          inline_keyboard: [[{ text: "🚀 ورود به GRAM PAY", web_app: { url: appUrl } }]]
-        },
+        text: replyText,
+        reply_markup: openButton,
         disable_web_page_preview: true
+      });
+    }
+    if (update.callback_query?.id) {
+      await telegramApi(env, "answerCallbackQuery", {
+        callback_query_id: update.callback_query.id,
+        text: "GRAM PAY"
       });
     }
     return json({ ok: true });
@@ -422,7 +468,6 @@ async function telegramWebhook(request, env) {
     return json({ ok: false, error: "telegram_update_handling_failed" }, 502);
   }
 }
-
 async function telegramApi(env, method, payload) {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("telegram_bot_token_missing");
   const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, {
@@ -498,8 +543,12 @@ async function adminConfigureTelegram(request, env) {
     });
     await telegramApi(env, "setMyCommands", {
       commands: [
-        { command: "start", description: "Open GRAM PAY" },
-        { command: "help", description: "GRAM PAY help" }
+        { command: "start", description: "Open GRAM PAY Mini App" },
+        { command: "help", description: "Show GRAM PAY commands" },
+        { command: "status", description: "Check account status" },
+        { command: "invoice", description: "Open invoices and payments" },
+        { command: "wallet", description: "Open TON wallet settings" },
+        { command: "api", description: "Open API keys and webhooks" }
       ]
     });
     const info = await telegramApi(env, "getWebhookInfo");
