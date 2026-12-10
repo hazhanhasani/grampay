@@ -7,6 +7,15 @@ This is a foundation deployment, not a live payment gateway. Do not use it to re
 - Telegram login is unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
 - Admin privileges are granted only to IDs in server-side `ADMIN_TELEGRAM_IDS`.
 
+## Merchant access control
+- A Telegram login creates an authenticated user session, not merchant privileges.
+- All non-admin users must submit a merchant application before the merchant workspace is shown.
+- Application status is checked server-side; pending and rejected applicants cannot unlock the workspace by changing client-side state.
+- Only an authenticated administrator can approve or reject an application.
+- Approval creates an active merchant and owner membership and changes the user's role to `merchant`.
+- Rejected applicants may resubmit; pending or approved applications cannot be duplicated.
+- Application review decisions are written to the audit log. Applicant notifications are best-effort Telegram messages.
+
 ## Financial data rules
 - Store Toman amounts as integer Toman.
 - Store GRAM amounts as integer nano-units.
