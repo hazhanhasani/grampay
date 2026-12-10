@@ -35,7 +35,7 @@ if (!APP_HTML.includes('data-integration-test="bitpin">بررسی API خصوصی
 if (!APP_HTML.includes("/api/v1/admin/integrations/test")) {
   throw new Error("Live integration test endpoint is not wired to the UI.");
 }
-for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
+for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBlupalTestInvoiceId"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
   if (!APP_HTML.includes(element)) throw new Error("Missing admin integration control: " + element);
 }
 if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
