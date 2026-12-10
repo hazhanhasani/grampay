@@ -13,7 +13,7 @@ All routes return JSON unless the route serves the Mini App. The platform is in 
 | GET | `/health` | Public | Worker and D1 health |
 | GET | `/api/v1/status` | Public | Service identity and mode |
 | GET | `/api/v1/public/config` | Public | Product settings and feature flags |
-| GET | `/api/v1/public/market/gram` | Public | Read-only live GRAM/IRT order-book quote from Bitpin; no market fallback is used |
+| GET | `/api/v1/public/market/gram` | Public | Read-only live GRAM/IRT order-book quote from Bitpin; tries the three official API domains only when a network-level failure occurs |
 | POST | `/api/v1/auth/telegram` | Telegram initData | Validate Telegram launch data and issue a server session |
 | GET | `/api/v1/me` | Bearer session | Current authenticated user |
 | POST | `/api/v1/webhooks/telegram` | Telegram webhook secret | Store Telegram updates idempotently |
@@ -62,7 +62,7 @@ The request amount is supplied in integer Toman and converted to Rial (`amount_t
 
 All admin routes require an authenticated session whose role is `admin`.
 
-The integration test endpoint never creates a test invoice, places an exchange order, broadcasts a TON transaction or changes a provider setting. BluPal is checked against the latest existing provider invoice (if one exists); Bitpin authenticates with the configured API key/secret and reads the wallet list without returning balances, then checks the public GRAM/IRT market feed; TON checks the TON Center API v2 mainnet block endpoint. Telegram bot and webhook status is read through `/api/v1/admin/telegram/webhook`. Bank credentials remain informational until a bank adapter is implemented. Bitpin authentication is rate-limited to three requests per minute per IP and may reject requests when the API key's IP allow-list does not permit the Worker's outbound address.
+The integration test endpoint never creates a test invoice, places an exchange order, broadcasts a TON transaction or changes a provider setting. BluPal is checked against the latest existing provider invoice (if one exists); Bitpin first checks the public GRAM/IRT market feed and uses the reachable official API domain for one private API authentication plus a wallet-list read without returning balances; TON checks the TON Center API v2 mainnet block endpoint with a read-only POST request. If no custom TON RPC URL is saved, the default is https://toncenter.com/api/v2. Telegram bot and webhook status is read through `/api/v1/admin/telegram/webhook`. Bank credentials remain informational until a bank adapter is implemented. Bitpin authentication is rate-limited to three requests per minute per IP and may reject requests when the API key's IP allow-list does not permit the Worker's outbound address.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -92,14 +92,14 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields, and re
 
 ## Current restrictions
 
-- The public Bitpin market adapter reads the configured `GRAM_IRT` order book only. It does not place orders and returns an explicit error if that market is missing, suspended or has no valid book.
+- The public Bitpin market adapter reads the configured `GRAM_IRT` order book only. On DNS, connection or timeout failures it tries the official `api.bitpin.org`, `api.bitpin.ir` and `api.bitpin.market` hosts in order; it does not retry authentication or HTTP/API errors against alternate hosts. It does not place orders and returns an explicit error if that market is missing, suspended or has no valid book.
 
 - BluPal live invoice creation is implemented but remains fail-closed until the live key, explicit collection switch, private Bitpin trading adapter, TON payout adapter and global live switch are all ready.
 - Bank statement ingestion and automatic payment matching are not enabled.
 - Live exchange orders and GRAM withdrawals are not enabled.
 - The provider's `payment.completed` webhook is only a notification. The Worker performs a server-side invoice status lookup using its secret API key, then checks live mode, PAID status, original amount, exact final amount and transaction ID before updating the invoice.
 - The provider documentation does not specify a signed webhook header. The callback body is therefore never accepted as proof of payment.
-- No endpoint can place a Bitpin order or sign a TON payout in this release. The TON RPC test is read-only and uses an optional server-side `TON_RPC_API_KEY` secret; the treasury private key is never used by the connection test. The UI displays the actual production-integration readiness state.
+- No endpoint can place a Bitpin order or sign a TON payout in this release. The TON RPC test is read-only, sends `POST /api/v2/getMasterchainInfo`, uses an optional server-side `TON_RPC_API_KEY` secret, and defaults to TON Center mainnet if no custom URL is configured; the treasury private key is never used by the connection test. The UI displays the actual production-integration readiness state.
 - Telegram login remains unavailable until `TELEGRAM_BOT_TOKEN` is configured as a Worker secret.
 - Telegram webhook setup is available only to an authenticated admin and requires `TELEGRAM_WEBHOOK_SECRET` as a Worker secret.
 - The admin setup endpoint verifies that the configured bot token belongs to `@grammpayrbot` before calling Telegram's `setWebhook`, `setChatMenuButton`, and `setMyCommands` methods.
