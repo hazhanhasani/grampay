@@ -35,7 +35,15 @@ assert.ok(index.includes("X-GRAM-PAY-Signature"));
 assert.ok(index.includes("HMAC") || index.includes("hmac("));
 assert.ok(index.includes('timestamp + "." + body'));
 assert.ok(index.includes("async function processWebhookDeliveries"));
+assert.ok(index.includes("async function processPendingBluPalInvoices"));
+assert.ok(index.includes("withRuntimeIntegrationConfig(env).then(runtimeEnv => processPendingBluPalInvoices(runtimeEnv))"));
 assert.ok(index.includes("async scheduled(controller, env, ctx)"));
+assert.ok(index.includes('request.headers.get("Idempotency-Key")'));
+assert.ok(index.includes("async function merchantInvoiceDetails"));
+assert.ok(index.includes("invoiceViewForRequest(row, request)"));
+assert.ok(index.includes('mode: canCreateInvoices ? "live_collection_manual_settlement" : "production_setup_pending"'));
+assert.ok(index.includes("manual_settlement_enabled: manualSettlementEnabled"));
+assert.ok(index.includes("separate_bank_adapter_required: false"));
 assert.ok(wrangler.includes('crons = ["* * * * *"]'), "Webhook delivery Cron Trigger is missing.");
 
 for (const column of ["created_by_user_id", "expires_at", "secret_ciphertext", "delivered_at", "last_error"]) {
