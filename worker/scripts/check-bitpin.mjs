@@ -26,7 +26,29 @@ try {
   assert.equal(quote.network_code, "TON");
   assert.equal(quote.buy_price, "230000");
   assert.equal(quote.sell_price, "229500");
+  assert.equal(quote.api_base, "https://api.bitpin.org");
   assert.equal(requested.length, 2);
+
+  const fallbackRequests = [];
+  globalThis.fetch = async (url) => {
+    fallbackRequests.push(String(url));
+    if (String(url).startsWith("https://api.bitpin.org/")) throw new Error("primary host unavailable");
+    if (String(url).endsWith("/api/v1/mkt/markets/")) {
+      return new Response(JSON.stringify([
+        { symbol: "GRAM_IRT", name: "Gram/Toman", base: "GRAM", quote: "IRT", tradable: true, suspended: false }
+      ]), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (String(url).endsWith("/api/v1/mth/orderbook/GRAM_IRT/")) {
+      return new Response(JSON.stringify({ asks: [["230000", "12.5"]], bids: [["229500", "9.2"]] }), {
+        status: 200, headers: { "content-type": "application/json" }
+      });
+    }
+    throw new Error("Unexpected Bitpin fallback URL");
+  };
+  const fallbackQuote = await getGramMarketQuote({});
+  assert.equal(fallbackQuote.api_base, "https://api.bitpin.ir");
+  assert.equal(fallbackRequests.some(url => url.startsWith("https://api.bitpin.org/")), true);
+  assert.equal(fallbackRequests.every(url => url.startsWith("https://api.bitpin.org/") || url.startsWith("https://api.bitpin.ir/")), true);
 
   const status = bitpinCredentialStatus({ BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret" });
   assert.equal(status.configured, true);
@@ -51,8 +73,9 @@ try {
   };
   const privateStatus = await testBitpinPrivateConnection({
     BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret"
-  });
+  }, "https://api.bitpin.ir");
   assert.equal(privateStatus.authenticated, true);
+  assert.equal(privateStatus.api_base, "https://api.bitpin.ir");
   assert.equal(privateStatus.wallet_count, 1);
   assert.equal(privateRequests.length, 2);
   assert.equal(JSON.stringify(privateStatus).includes("999999"), false);

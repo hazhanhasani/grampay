@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { testTonRpcConnection, tonCenterMasterchainUrl } from "../src/ton-rpc.js";
+import { DEFAULT_TON_RPC_URL, testTonRpcConnection, tonCenterMasterchainUrl } from "../src/ton-rpc.js";
 
+assert.equal(DEFAULT_TON_RPC_URL, "https://toncenter.com/api/v2");
+assert.equal(tonCenterMasterchainUrl(""), "https://toncenter.com/api/v2/getMasterchainInfo");
 assert.equal(
   tonCenterMasterchainUrl("https://toncenter.com/api/v2"),
   "https://toncenter.com/api/v2/getMasterchainInfo"
@@ -32,7 +34,8 @@ try {
     TON_RPC_API_KEY: "test-api-key"
   });
   assert.equal(request.url, "https://toncenter.com/api/v2/getMasterchainInfo");
-  assert.equal(request.init.method, "GET");
+  assert.equal(request.init.method, "POST");
+  assert.equal(request.init.body, "{}");
   assert.equal(request.init.headers["X-API-Key"], "test-api-key");
   assert.equal(status.network, "mainnet");
   assert.equal(status.block_seqno, 123456);
@@ -42,7 +45,17 @@ try {
   });
   await assert.rejects(() => testTonRpcConnection({ TON_RPC_URL: "https://toncenter.com/api/v2", TON_RPC_API_KEY: "bad" }), /ton_rpc_auth_failed/);
 
-  await assert.rejects(() => testTonRpcConnection({}), /ton_rpc_not_configured/);
+  globalThis.fetch = async (url, init) => {
+    request = { url: String(url), init };
+    return new Response(JSON.stringify({ ok: true, result: { last: { seqno: 123457 } } }), {
+      status: 200, headers: { "content-type": "application/json" }
+    });
+  };
+  const defaultStatus = await testTonRpcConnection({});
+  assert.equal(request.url, DEFAULT_TON_RPC_URL + "/getMasterchainInfo");
+  assert.equal(request.init.method, "POST");
+  assert.equal(defaultStatus.network, "mainnet");
+  assert.equal(defaultStatus.block_seqno, 123457);
 } finally {
   globalThis.fetch = originalFetch;
 }

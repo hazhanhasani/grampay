@@ -11,6 +11,13 @@ function baseUrl(env) {
   return value;
 }
 
+function baseUrlCandidates(env) {
+  const primary = baseUrl(env);
+  const alternatives = Array.from(ALLOWED_HOSTS, host => "https://" + host)
+    .filter(candidate => candidate !== primary);
+  return [primary, ...alternatives];
+}
+
 function unwrap(payload) {
   if (payload && typeof payload === "object" && "body" in payload) return payload.body;
   if (payload && typeof payload === "object" && "data" in payload && Array.isArray(payload.data)) return payload.data;
@@ -20,7 +27,11 @@ function unwrap(payload) {
 async function getJson(url) {
   let response;
   try {
-    response = await fetch(url, { headers: { accept: "application/json" }, redirect: "error" });
+    response = await fetch(url, {
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(8000)
+    });
   } catch {
     throw new Error("bitpin_network_unavailable");
   }
@@ -38,38 +49,49 @@ function validLevel(level) {
 }
 
 export async function getGramMarketQuote(env) {
-  const base = baseUrl(env);
   const symbol = String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT").trim().toUpperCase().replace("/", "_");
   if (!/^[A-Z0-9]+_[A-Z0-9]+$/.test(symbol)) throw new Error("bitpin_invalid_market_symbol");
 
-  const marketsPayload = await getJson(base + "/api/v1/mkt/markets/");
-  const markets = Array.isArray(marketsPayload) ? marketsPayload : Array.isArray(marketsPayload?.results) ? marketsPayload.results : [];
-  const market = markets.find(item => String(item?.symbol || "").toUpperCase() === symbol);
-  if (!market) throw new Error("bitpin_gram_market_not_listed");
-  if (market.tradable === false || market.suspended === true) throw new Error("bitpin_gram_market_suspended");
+  let lastNetworkError = null;
+  for (const base of baseUrlCandidates(env)) {
+    try {
+      const marketsPayload = await getJson(base + "/api/v1/mkt/markets/");
+      const markets = Array.isArray(marketsPayload) ? marketsPayload : Array.isArray(marketsPayload?.results) ? marketsPayload.results : [];
+      const market = markets.find(item => String(item?.symbol || "").toUpperCase() === symbol);
+      if (!market) throw new Error("bitpin_gram_market_not_listed");
+      if (market.tradable === false || market.suspended === true) throw new Error("bitpin_gram_market_suspended");
 
-  const bookPayload = await getJson(base + "/api/v1/mth/orderbook/" + encodeURIComponent(symbol) + "/");
-  const book = bookPayload?.data && typeof bookPayload.data === "object" ? bookPayload.data : bookPayload;
-  const ask = Array.isArray(book?.asks) ? book.asks.find(validLevel) : null;
-  const bid = Array.isArray(book?.bids) ? book.bids.find(validLevel) : null;
-  if (!ask || !bid) throw new Error("bitpin_orderbook_unavailable");
+      const bookPayload = await getJson(base + "/api/v1/mth/orderbook/" + encodeURIComponent(symbol) + "/");
+      const book = bookPayload?.data && typeof bookPayload.data === "object" ? bookPayload.data : bookPayload;
+      const ask = Array.isArray(book?.asks) ? book.asks.find(validLevel) : null;
+      const bid = Array.isArray(book?.bids) ? book.bids.find(validLevel) : null;
+      if (!ask || !bid) throw new Error("bitpin_orderbook_unavailable");
 
-  return {
-    provider: "bitpin",
-    symbol,
-    asset_symbol: "GRAM",
-    network_code: "TON",
-    quote_currency: String(market.quote || "IRT"),
-    market_name: String(market.name || "GRAM/IRT"),
-    buy_price: String(ask[0]),
-    sell_price: String(bid[0]),
-    buy_depth: String(ask[1]),
-    sell_depth: String(bid[1]),
-    tradable: market.tradable !== false && market.suspended !== true,
-    observed_at: new Date().toISOString()
-  };
+      return {
+        provider: "bitpin",
+        api_base: base,
+        symbol,
+        asset_symbol: "GRAM",
+        network_code: "TON",
+        quote_currency: String(market.quote || "IRT"),
+        market_name: String(market.name || "GRAM/IRT"),
+        buy_price: String(ask[0]),
+        sell_price: String(bid[0]),
+        buy_depth: String(ask[1]),
+        sell_depth: String(bid[1]),
+        tradable: market.tradable !== false && market.suspended !== true,
+        observed_at: new Date().toISOString()
+      };
+    } catch (error) {
+      if (String(error?.message || "") === "bitpin_network_unavailable") {
+        lastNetworkError = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastNetworkError || new Error("bitpin_network_unavailable");
 }
-
 export function bitpinCredentialStatus(env) {
   return {
     configured: Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY),
@@ -98,12 +120,13 @@ async function privateJson(url, options = {}) {
   return unwrap(payload);
 }
 
-export async function testBitpinPrivateConnection(env) {
+export async function testBitpinPrivateConnection(env, apiBaseOverride = null) {
   const apiKey = String(env.BITPIN_API_KEY || "").trim();
   const secretKey = String(env.BITPIN_SECRET_KEY || "").trim();
   if (!apiKey || !secretKey) throw new Error("bitpin_credentials_missing");
 
-  const base = baseUrl(env);
+  const effectiveEnv = apiBaseOverride ? Object.assign(Object.create(env), { BITPIN_API_BASE: apiBaseOverride }) : env;
+  const base = baseUrl(effectiveEnv);
   const tokens = await privateJson(base + "/api/v1/usr/authenticate/", {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
@@ -121,6 +144,7 @@ export async function testBitpinPrivateConnection(env) {
 
   return {
     authenticated: true,
+    api_base: base,
     wallet_count: rows.length,
     checked_at: new Date().toISOString()
   };
