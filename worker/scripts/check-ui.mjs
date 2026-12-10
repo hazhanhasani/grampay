@@ -29,6 +29,9 @@ if (!APP_HTML.includes('id="integrationHealthGrid"') || !APP_HTML.includes('id="
 for (const provider of ["blupal","bitpin","ton","telegram"]) {
   if (!APP_HTML.includes('data-integration-test="' + provider + '"')) throw new Error("Missing live integration test control: " + provider);
 }
+if (!APP_HTML.includes('data-integration-test="bitpin">بررسی API خصوصی و بازار</button>')) {
+  throw new Error("Bitpin private API test button label is inconsistent.");
+}
 if (!APP_HTML.includes("/api/v1/admin/integrations/test")) {
   throw new Error("Live integration test endpoint is not wired to the UI.");
 }
