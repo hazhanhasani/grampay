@@ -23,7 +23,16 @@ if (!APP_HTML.includes('data-theme="dark"') || !APP_HTML.includes('id="mobileNav
 if (!APP_HTML.includes('id="adminIntegrationsContent"') || !APP_HTML.includes('id="refreshIntegrations"')) {
   throw new Error("Production integration status panel is missing.");
 }
-for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTelegramBotToken"']) {
+if (!APP_HTML.includes('id="integrationHealthGrid"') || !APP_HTML.includes('id="refreshAdminIntegrationHealth"')) {
+  throw new Error("Dedicated live integration health center is missing.");
+}
+for (const provider of ["blupal","bitpin","ton","telegram"]) {
+  if (!APP_HTML.includes('data-integration-test="' + provider + '"')) throw new Error("Missing live integration test control: " + provider);
+}
+if (!APP_HTML.includes("/api/v1/admin/integrations/test")) {
+  throw new Error("Live integration test endpoint is not wired to the UI.");
+}
+for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTonRpcApiKey"','id="cfgTelegramBotToken"']) {
   if (!APP_HTML.includes(element)) throw new Error("Missing admin integration control: " + element);
 }
 if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
