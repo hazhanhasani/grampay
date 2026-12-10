@@ -3,12 +3,17 @@ const MIN_AMOUNT_IRR = 100000;
 const MAX_AMOUNT_IRR = 500000000;
 
 export class BlupalApiError extends Error {
-  constructor(code, httpStatus = 502, outcomeUnknown = false) {
+  constructor(code, httpStatus = 502, outcomeUnknown = false, details = {}) {
     super(code);
     this.name = "BlupalApiError";
     this.code = code;
     this.httpStatus = httpStatus;
     this.outcomeUnknown = outcomeUnknown;
+    this.providerInvoiceId = details.providerInvoiceId || null;
+    this.responseAmountIrr = Number.isSafeInteger(details.responseAmountIrr) ? details.responseAmountIrr : null;
+    this.responseFinalAmountIrr = Number.isSafeInteger(details.responseFinalAmountIrr) ? details.responseFinalAmountIrr : null;
+    this.responseStatus = details.responseStatus || null;
+    this.responseMode = details.responseMode || null;
   }
 }
 
@@ -82,14 +87,35 @@ export async function createBlupalInvoice(env, amountIrr) {
   const cardNumber = /^\d{16}$/.test(cardCandidate) ? cardCandidate : null;
   const status = String(payload.status || "").trim().toUpperCase();
   const mode = String(payload.mode || "").trim().toLowerCase();
+  const invoiceIdValid = /^\d{1,20}$/.test(invoiceId);
+  const amountValid = Number.isSafeInteger(amount) && amount === amountIrr;
+  const finalAmountValid = Number.isSafeInteger(finalAmount) && finalAmount >= amountIrr && finalAmount <= amountIrr + 999;
   const invalidFields = [];
-  if (!/^\d{1,20}$/.test(invoiceId)) invalidFields.push("invoice_id");
-  if (amount !== amountIrr) invalidFields.push("amount");
-  if (!Number.isSafeInteger(finalAmount) || finalAmount < amountIrr || finalAmount > amountIrr + 999) invalidFields.push("final_amount");
+  if (!invoiceIdValid) invalidFields.push("invoice_id");
+  if (!amountValid) invalidFields.push("amount");
+  if (!Number.isSafeInteger(finalAmount)) invalidFields.push("final_amount_not_integer");
+  else if (finalAmount < amountIrr) invalidFields.push("final_amount_below_amount");
+  else if (finalAmount > amountIrr + 999) invalidFields.push("final_amount_suffix_out_of_range");
   if (status !== "PENDING") invalidFields.push("status");
   if (mode !== "live") invalidFields.push("mode");
   if (invalidFields.length) {
-    throw new BlupalApiError("blupal_invalid_invoice_create_response_" + invalidFields.join("_"), 502, true);
+    const details = {
+      providerInvoiceId: invoiceIdValid ? invoiceId : null,
+      responseAmountIrr: Number.isSafeInteger(amount) ? amount : null,
+      responseFinalAmountIrr: finalAmountValid ? finalAmount : null,
+      responseStatus: status || null,
+      responseMode: mode || null
+    };
+    console.warn("GRAM_PAY_BLUPAL_CREATE_RESPONSE_REJECTED", JSON.stringify({
+      expectedAmountIrr: amountIrr,
+      responseAmountIrr: details.responseAmountIrr,
+      responseFinalAmountIrr: Number.isSafeInteger(finalAmount) ? finalAmount : null,
+      responseStatus: status || null,
+      responseMode: mode || null,
+      providerInvoiceIdPresent: Boolean(details.providerInvoiceId),
+      invalidFields
+    }));
+    throw new BlupalApiError("blupal_invalid_invoice_create_response_" + invalidFields.join("_"), 502, true, details);
   }
   return {
     invoice_id: invoiceId,
