@@ -105,3 +105,9 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields, and re
 - The admin setup endpoint verifies that the configured bot token belongs to `@grammpayrbot` before calling Telegram's `setWebhook`, `setChatMenuButton`, and `setMyCommands` methods.
 - After webhook registration, private-chat `/start` and `/help` commands receive a Mini App launch button. Duplicate Telegram update IDs are ignored.
 - Admin access requires the numeric Telegram user ID to be configured in the Worker secret `ADMIN_TELEGRAM_IDS`.
+
+
+Bitpin private API diagnostics:
+- A successful public market quote does not prove private authentication. The private check calls the official authenticate endpoint once and then performs a read-only wallet-list request; it never places an order or reads balances.
+- HTTP 406 from the authenticate endpoint is classified as an authentication failure, not a network outage. Bitpin's authentication guidance maps 406 to an authentication error; check the API key/secret and the key's allowed source IPs.
+- Cloudflare Workers' default outbound path is not a dedicated static egress IP. Do not whitelist broad shared Cloudflare ranges as a shortcut; use a fixed, controlled egress proxy or a supported dedicated egress IP if Bitpin requires IP allowlisting.
