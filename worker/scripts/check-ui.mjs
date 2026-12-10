@@ -29,6 +29,10 @@ for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="c
 if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
   throw new Error("Telegram Mini App login recovery is missing.");
 }
+const mobileAdminNav = APP_HTML.slice(APP_HTML.indexOf('id="mobileAdminNav"'), APP_HTML.indexOf("</nav>", APP_HTML.indexOf('id="mobileAdminNav"')));
+if (!mobileAdminNav.includes('data-page="admin-integrations"')) {
+  throw new Error("Mobile admin navigation is missing the integration settings page.");
+}
 if (APP_HTML.includes("SIMULATION MODE") || APP_HTML.includes("حالت شبیه‌سازی") || APP_HTML.includes("simulation mode")) {
   throw new Error("Stale simulation-mode copy remains in the Mini App.");
 }

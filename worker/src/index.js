@@ -38,7 +38,11 @@ async function writeStoredIntegrationConfig(env,config){
  const envelope=JSON.stringify({version:1,iv:integrationBase64Encode(iv),ciphertext:integrationBase64Encode(new Uint8Array(encrypted))});
  await env.DB.prepare("INSERT INTO system_settings(setting_key,setting_value,updated_at) VALUES(?,?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(INTEGRATION_CONFIG_SETTING_KEY,envelope,now).run();
 }
-async function withRuntimeIntegrationConfig(env){return Object.assign({},env,await readStoredIntegrationConfig(env));}
+async function withRuntimeIntegrationConfig(env){
+ const runtimeEnv=Object.create(env);
+ Object.assign(runtimeEnv,await readStoredIntegrationConfig(env));
+ return runtimeEnv;
+}
 function integrationConfigSnapshot(env){
  const config={};for(const field of INTEGRATION_PLAIN_FIELDS)config[field]=INTEGRATION_BOOLEAN_FIELDS.has(field)?String(env[field]||"").toLowerCase()==="true":String(env[field]||"");
  const secrets={};for(const field of INTEGRATION_SECRET_FIELDS)secrets[field]=Boolean(String(env[field]||"").trim());
@@ -92,7 +96,9 @@ async function adminSaveIntegrationConfig(request,env){
  try{await writeStoredIntegrationConfig(env,next);}catch{return json({ok:false,error:"integration_config_encryption_unavailable"},503);}
  const now=new Date().toISOString();
  await env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),auth.user.id,"integration_config_updated","integration_config","global",JSON.stringify({updated_fields:Array.from(new Set(updatedFields))}),now).run();
- return json({ok:true,...integrationConfigSnapshot(Object.assign({},env,next))});
+ const effectiveEnv=Object.create(env);
+ Object.assign(effectiveEnv,next);
+ return json({ok:true,...integrationConfigSnapshot(effectiveEnv)});
 }
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
