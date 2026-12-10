@@ -1163,6 +1163,10 @@ async function createMerchantInvoice(request, env) {
     "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? AND i.idempotency_key=? LIMIT 1"
   ).bind(context.merchant.merchant_id, idempotencyKey).first();
   if (existing) {
+    if (Number(existing.amount_toman) !== amountToman ||
+        String(existing.external_id || "") !== String(externalId || "")) {
+      return json({ ok: false, error: "idempotency_key_reused_with_different_request" }, 409);
+    }
     if (existing.status === "under_review" && !existing.blupal_invoice_id) {
       return json({ ok: false, error: "invoice_creation_outcome_unknown_manual_review", invoice: safeInvoiceView(existing) }, 409);
     }
@@ -1207,16 +1211,35 @@ async function createMerchantInvoice(request, env) {
   const invoiceId = crypto.randomUUID();
   const publicToken = crypto.randomUUID().replace(/-/g,"");
   const amountIrr = amountToman * 10;
-  await env.DB.batch([
-    env.DB.prepare(
-      "INSERT INTO price_quotes(id,merchant_id,amount_toman,asset_symbol,network_code,market_symbol,reference_price_toman_micro,locked_price_toman_micro,gram_amount_nano,service_fee_toman,fee_ppm,spread_ppm,price_source,quoted_at,expires_at,status) " +
-      "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,'reserved')"
-    ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
-    env.DB.prepare(
-      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,payout_wallet_id,payout_wallet_address,payout_wallet_memo,created_at,updated_at) " +
-      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?,?,?,?)"
-    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)
-  ]);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO price_quotes(id,merchant_id,amount_toman,asset_symbol,network_code,market_symbol,reference_price_toman_micro,locked_price_toman_micro,gram_amount_nano,service_fee_toman,fee_ppm,spread_ppm,price_source,quoted_at,expires_at,status) " +
+        "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,'reserved')"
+      ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
+      env.DB.prepare(
+        "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,payout_wallet_id,payout_wallet_address,payout_wallet_memo,created_at,updated_at) " +
+        "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?,?,?,?)"
+      ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)
+    ]);
+  } catch (error) {
+    const raced = await env.DB.prepare(
+      "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+      "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at,i.payment_provider_error " +
+      "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? AND i.idempotency_key=? LIMIT 1"
+    ).bind(context.merchant.merchant_id,idempotencyKey).first();
+    if (raced) {
+      if (Number(raced.amount_toman) !== amountToman ||
+          String(raced.external_id || "") !== String(externalId || "")) {
+        return json({ ok: false, error: "idempotency_key_reused_with_different_request" }, 409);
+      }
+      if (raced.status === "under_review" && !raced.blupal_invoice_id) {
+        return json({ ok: false, error: "invoice_creation_outcome_unknown_manual_review", invoice: safeInvoiceView(raced) }, 409);
+      }
+      return json({ ok: true, duplicate: true, invoice: invoiceViewForRequest(raced,request) });
+    }
+    throw error;
+  }
   let providerInvoice;
   try {
     providerInvoice = await createBlupalInvoice(env, amountIrr);
@@ -1284,7 +1307,7 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
   if (providerStatus.status !== "PAID" || providerStatus.mode !== "live" || !exactAmounts || !providerStatus.transaction_id) {
     await env.DB.prepare("UPDATE invoices SET status='under_review',blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error='blupal_payment_verification_mismatch',updated_at=? WHERE id=?")
       .bind(providerStatus.status || "UNKNOWN",now,payloadHash,now,invoice.id).run();
-    return { status: "under_review", paid: true, verified: false };
+    return { status: "under_review", paid: providerStatus.status === "PAID", verified: false };
   }
   const existingTransaction = await env.DB.prepare(
     "SELECT id,matched_invoice_id FROM bank_transactions WHERE provider='blupal' AND provider_transaction_id=? LIMIT 1"
@@ -1393,7 +1416,7 @@ async function blupalWebhook(request, env) {
   const result = await reconcileBlupalInvoice(env,invoice,providerStatus);
   await env.DB.prepare(
     "UPDATE blupal_webhook_events SET verification_status=?,verified_at=? WHERE blupal_invoice_id=? AND event_type='payment.completed' AND payload_hash=?"
-  ).bind(result.verified ? "verified" : result.paid ? "review" : "rejected",new Date().toISOString(),providerInvoiceId,payloadHash).run();
+  ).bind(result.status === "under_review" ? "review" : result.verified ? "verified" : "rejected",new Date().toISOString(),providerInvoiceId,payloadHash).run();
   return json({ ok: true, verified: Boolean(result.verified), result });
 }
 
