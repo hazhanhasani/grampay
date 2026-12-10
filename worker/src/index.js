@@ -4,7 +4,7 @@ import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } fro
 import { getGramMarketQuote } from "./bitpin.js";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
-import { isValidTelegramBotToken, classifyTonRpcFailure, classifyFetchFailure } from "./integration-helpers.js";
+import { isValidTelegramBotToken, classifyTonRpcFailure } from "./integration-helpers.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 24 * 60 * 60;
@@ -717,7 +717,7 @@ async function merchantContext(request, env, requiredScope = null) {
   }
 
   const authorization = String(request.headers.get("Authorization") || "");
-  const bearer = authorization.match(/^Bearer\\s+(.+)$/i)?.[1] || "";
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i)?.[1] || "";
   const apiKey = String(request.headers.get("X-API-Key") || (bearer.startsWith("gp_live_") ? bearer : "")).trim();
   if (!/^gp_live_[a-f0-9]{64}$/.test(apiKey)) {
     return { response: json({ ok: false, error: "unauthorized" }, 401) };
@@ -864,7 +864,7 @@ function normalizeWebhookUrl(value) {
   let url;
   try { url = new URL(raw); } catch { throw new Error("invalid_webhook_url"); }
   const host = url.hostname.toLowerCase();
-  const isIpv4Literal = /^\\d{1,3}(?:\\.\\d{1,3}){3}$/.test(host);
+  const isIpv4Literal = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
   if (url.protocol !== "https:" || url.username || url.password || url.hash ||
       (url.port && url.port !== "443") || isIpv4Literal || host.includes(":") ||
       host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
@@ -1551,7 +1551,7 @@ async function route(request, env) {
   if (method === "POST" && path === "/api/v1/merchant/api-keys") {
     return await createMerchantApiKey(request, env);
   }
-  const merchantApiKeyRevokeMatch = path.match(/^\\/api\\/v1\\/merchant\\/api-keys\\/([a-f0-9-]+)\\/revoke$/i);
+  const merchantApiKeyRevokeMatch = path.match(/^\/api\/v1\/merchant\/api-keys\/([a-f0-9-]+)\/revoke$/i);
   if (method === "POST" && merchantApiKeyRevokeMatch) {
     return await revokeMerchantApiKey(request, env, merchantApiKeyRevokeMatch[1]);
   }
@@ -1561,7 +1561,7 @@ async function route(request, env) {
   if (method === "POST" && path === "/api/v1/merchant/webhooks") {
     return await createMerchantWebhook(request, env);
   }
-  const merchantWebhookActionMatch = path.match(/^\\/api\\/v1\\/merchant\\/webhooks\\/([a-f0-9-]+)\\/(rotate|disable|deliveries)$/i);
+  const merchantWebhookActionMatch = path.match(/^\/api\/v1\/merchant\/webhooks\/([a-f0-9-]+)\/(rotate|disable|deliveries)$/i);
   if (merchantWebhookActionMatch && method === "GET" && merchantWebhookActionMatch[2].toLowerCase() === "deliveries") {
     return await merchantWebhookDeliveries(request, env, merchantWebhookActionMatch[1]);
   }
@@ -1689,6 +1689,13 @@ async function route(request, env) {
 }
 
 export default {
+  async scheduled(controller, env, ctx) {
+    const task = processWebhookDeliveries(env).catch(error => {
+      console.error("GRAM_PAY_WEBHOOK_SCHEDULER_FAILED", String(error?.message || "unknown").slice(0, 120));
+    });
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);
+    else await task;
+  },
   async fetch(request, env) {
     const headers = cors(request, env);
     if (!originAllowed(request, env)) return json({ ok: false, error: "origin_not_allowed" }, 403, headers);
