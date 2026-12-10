@@ -10,6 +10,7 @@
 - TON deposits and withdrawals are handled manually outside GRAM PAY. The operator sends GRAM from an external wallet and records the transaction hash in the admin panel; the Worker never signs or broadcasts the transfer. TON RPC testing is optional and is not a prerequisite for this manual workflow.
 - No simulated invoice, payment, exchange order, deposit or payout is fabricated.
 - A timeout during invoice creation is treated as an unknown outcome; the local invoice is placed under review and is not blindly re-created because BluPal's create endpoint does not document an idempotency key.
+- Merchant clients should send `Idempotency-Key` (or `idempotency_key` in the body); GRAM PAY stores the key per merchant and returns the original local invoice on retries. This does not imply that BluPal supports provider-side idempotency, so an unknown provider outcome remains under manual review.
 - Pending BluPal invoices are re-queried by the one-minute scheduled Worker as a recovery path if a provider webhook is delayed or missed.
 - Telegram login requires `TELEGRAM_BOT_TOKEN`; webhook registration also requires `TELEGRAM_WEBHOOK_SECRET`.
 - Admin privileges are granted only to numeric IDs in server-side `ADMIN_TELEGRAM_IDS`.
