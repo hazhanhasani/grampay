@@ -4,7 +4,7 @@ import { normalizeTonWalletAddress, normalizeTonMemo, normalizeWalletLabel } fro
 import { getGramMarketQuote, bitpinCredentialStatus, testBitpinPrivateConnection } from "./bitpin.js";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
-import { isValidTelegramBotToken, classifyTonRpcFailure } from "./integration-helpers.js";
+import { isValidTelegramBotToken, classifyTonRpcFailure, classifyBitpinPrivateFailure } from "./integration-helpers.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 24 * 60 * 60;
@@ -1033,9 +1033,7 @@ async function adminTestIntegration(request, env) {
     const code = String(privateError?.message || "bitpin_private_api_unavailable").slice(0, 100);
     console.warn("GRAM_PAY_BITPIN_PRIVATE_UNAVAILABLE", code);
     if (marketError) console.warn("GRAM_PAY_BITPIN_MARKET_UNAVAILABLE", String(marketError?.message || "bitpin_market_unavailable").slice(0, 100));
-    const status = code === "bitpin_credentials_missing" ? "credentials_missing"
-      : /http_(401|403)/.test(code) ? "authentication_failed"
-      : /http_429/.test(code) ? "rate_limited" : "unreachable";
+    const status = classifyBitpinPrivateFailure(code);
     const httpStatus = status === "credentials_missing" ? 409 : status === "authentication_failed" ? 401 : status === "rate_limited" ? 429 : 502;
     return json({
       ok: false, provider, status, error: code,
