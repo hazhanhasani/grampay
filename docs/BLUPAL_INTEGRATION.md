@@ -30,7 +30,7 @@ Register this callback/webhook URL in the provider API Key settings:
 This endpoint is a server-to-server payment notification receiver, not a customer redirect/return URL. The customer stays on the GRAM PAY page and can refresh the payment status there.
 
 ## Read-only connection check
-The admin connection test never creates an invoice. It uses the latest local BluPal invoice when available; otherwise, an administrator can save the ID of an existing live invoice in the `BLUPAL_TEST_INVOICE_ID` field on the Integrations settings page. The Worker performs only `GET /v1/invoices/{invoice_id}` and verifies the returned mode is `live`. The reference ID is used only for the read-only API check; no customer checkout is opened.
+The admin connection test never creates an invoice. It uses the latest local BluPal invoice when available; otherwise, an administrator must enter the ID of an existing Live invoice in `BLUPAL_TEST_INVOICE_ID`. The Worker performs only `GET /v1/invoices/{invoice_id}` and checks the returned `mode=live`. If no invoice ID is available, the Worker probes ID `0`; a `not_found` response proves only that the endpoint responded and does not fully verify a real invoice or Live mode. No customer checkout is opened.
 
 ## Webhook verification
 BluPal's published guide does not document a webhook signature or secret header. Therefore:
@@ -50,14 +50,14 @@ The published create endpoint does not document a provider-side idempotency key.
 
 ## Current launch gate
 
-The BluPal Live invoice adapter and GRAM PAY checkout are implemented. Invoice creation is independently available when both the BluPal Live API key and the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch are configured. This gate does not require Bitpin private trading, private Bitpin credentials, or the TON payout adapter.
+The BluPal Live invoice adapter, server-side payment verification and GRAM PAY checkout are implemented. Live invoice creation is enabled only when the BluPal Live API key, `BLUPAL_LIVE_PAYMENTS_ENABLED=true`, a valid public Bitpin market configuration and a verified merchant destination wallet are present. Bitpin private trading credentials and an automated TON payout adapter are not required.
 
-Bitpin is a public market-data source only. The Worker reads the public GRAM/IRT quote and never authenticates to Bitpin or accesses its private account endpoints.
+Bitpin is a public market-data source only. The Worker reads the public GRAM/IRT quote and never authenticates to Bitpin or accesses private account endpoints.
 
-Enabling invoice creation allows BluPal fiat collection only. It does not mark the merchant's GRAM balance as credited and does not send an on-chain transfer. Before accepting customer funds in production, GRAM PAY must also complete and independently verify:
-- TON GRAM Jetton deposit monitoring and payment attribution.
-- The treasury custody/signing model and secure automated GRAM withdrawals.
-- Ledger crediting, idempotency, confirmation handling and reconciliation.
-- Withdrawal limits, risk controls, emergency pause and a controlled mainnet pilot.
+This release uses manual GRAM settlement:
+1. BluPal confirms the exact fiat payment through a fresh server-side invoice lookup.
+2. The invoice moves to `bank_confirmed` only while its locked GRAM quote is valid. Late or mismatched payments go to `under_review`.
+3. An operator sends the snapshotted GRAM amount from an external TON wallet to the snapshotted merchant destination and optional Memo/Comment.
+4. An administrator records the TON transaction hash in the admin panel. Only then is the invoice marked `completed`.
 
-Keep `BLUPAL_LIVE_PAYMENTS_ENABLED=false` until the end-to-end fiat-to-GRAM fulfilment path is ready for production.
+Before public launch, complete a read-only test against an existing Live BluPal invoice, register the callback URL, confirm the Bitpin public quote, and perform one controlled low-value real payment followed by a manual GRAM transfer. Do not use a sandbox key or a fabricated payment to verify Live collection. Automated Jetton deposit monitoring, automated withdrawals and blockchain-side transaction verification remain out of scope; the manual admin record is an operator attestation, not an automatic chain proof.
