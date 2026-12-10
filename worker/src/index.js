@@ -1,5 +1,6 @@
 import { APP_HTML } from "./ui.js";
 import { getGramMarketQuote, bitpinCredentialStatus } from "./bitpin.js";
+import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 5 * 60;
@@ -411,6 +412,278 @@ async function adminConfigureTelegram(request, env) {
     return json({ ok: false, error: "telegram_setup_failed" }, 502);
   }
 }
+
+function parseDecimalScaled(value, scale) {
+  const raw = String(value ?? "").trim();
+  const match = raw.match(/^(\d+)(?:\.(\d+))?$/);
+  if (!match) throw new Error("invalid_market_price");
+  const factor = 10n ** BigInt(scale);
+  const fraction = (match[2] || "").slice(0, scale).padEnd(scale, "0");
+  return BigInt(match[1]) * factor + BigInt(fraction || "0");
+}
+function ceilDiv(numerator, denominator) {
+  if (denominator <= 0n) throw new Error("invalid_divisor");
+  return (numerator + denominator - 1n) / denominator;
+}
+function safeInvoiceView(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    external_id: row.external_id,
+    amount_toman: row.amount_toman,
+    service_fee_toman: row.service_fee_toman,
+    asset_symbol: row.asset_symbol,
+    network_code: row.network_code,
+    gram_amount_nano: row.gram_amount_nano,
+    status: row.status,
+    expires_at: row.expires_at,
+    quote_expires_at: row.quote_expires_at,
+    payment_provider: row.payment_provider,
+    blupal_invoice_id: row.blupal_invoice_id,
+    payment_link: row.blupal_payment_link,
+    card_number: row.blupal_card_number,
+    blupal_amount_irr: row.blupal_amount_irr,
+    blupal_final_amount_irr: row.blupal_final_amount_irr,
+    blupal_status: row.blupal_status,
+    paid_at: row.paid_at,
+    blupal_confirmed_at: row.blupal_confirmed_at,
+    created_at: row.created_at
+  };
+}
+async function merchantContext(request, env) {
+  const user = await getSessionUser(request, env);
+  if (!user) return { response: json({ ok: false, error: "unauthorized" }, 401) };
+  if (user.role !== "merchant") return { response: json({ ok: false, error: "merchant_access_required" }, 403) };
+  const membership = await env.DB.prepare(
+    "SELECT m.id AS merchant_id,m.display_name,m.status AS merchant_status,m.default_fee_ppm,m.default_spread_ppm,m.min_invoice_toman,m.max_invoice_toman,mm.member_role " +
+    "FROM merchant_memberships mm JOIN merchants m ON m.id=mm.merchant_id " +
+    "WHERE mm.user_id=? AND mm.status='active' AND m.status='active' LIMIT 1"
+  ).bind(user.id).first();
+  if (!membership) return { response: json({ ok: false, error: "active_merchant_membership_required" }, 403) };
+  return { user, merchant: membership };
+}
+async function merchantInvoiceList(request, env) {
+  const context = await merchantContext(request, env);
+  if (context.response) return context.response;
+  const result = await env.DB.prepare(
+    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
+    "blupal_invoice_id,blupal_payment_link,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
+    "FROM invoices WHERE merchant_id=? ORDER BY created_at DESC LIMIT 100"
+  ).bind(context.merchant.merchant_id).all();
+  const readiness = integrationReadiness(env);
+  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_accept_payments, payment_readiness: readiness.blupal });
+}
+async function createMerchantInvoice(request, env) {
+  const context = await merchantContext(request, env);
+  if (context.response) return context.response;
+  if (!["owner", "admin", "finance"].includes(context.merchant.member_role)) {
+    return json({ ok: false, error: "invoice_create_permission_required" }, 403);
+  }
+  const readiness = integrationReadiness(env);
+  if (!readiness.can_accept_payments) {
+    return json({ ok: false, error: "live_settlement_pipeline_not_ready", payment_readiness: readiness.blupal, missing: readiness.missing }, 503);
+  }
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const amountToman = Number(body?.amount_toman);
+  const idempotencyKey = String(body?.idempotency_key || "").trim();
+  const externalId = body?.external_id == null || body.external_id === "" ? null : String(body.external_id).trim();
+  if (!Number.isSafeInteger(amountToman) || amountToman <= 0) return json({ ok: false, error: "invalid_amount_toman" }, 400);
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) return json({ ok: false, error: "valid_idempotency_key_required" }, 400);
+  if (externalId && (externalId.length > 100 || !/^[A-Za-z0-9._:-]+$/.test(externalId))) return json({ ok: false, error: "invalid_external_id" }, 400);
+  const minAmount = Math.max(10000, Number(context.merchant.min_invoice_toman || 50000));
+  const maxAmount = Math.min(50000000, context.merchant.max_invoice_toman == null ? 50000000 : Number(context.merchant.max_invoice_toman));
+  if (amountToman < minAmount || amountToman > maxAmount) {
+    return json({ ok: false, error: "invoice_amount_out_of_range", min_toman: minAmount, max_toman: maxAmount }, 400);
+  }
+  const existing = await env.DB.prepare(
+    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
+    "blupal_invoice_id,blupal_payment_link,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at,payment_provider_error " +
+    "FROM invoices WHERE merchant_id=? AND idempotency_key=? LIMIT 1"
+  ).bind(context.merchant.merchant_id, idempotencyKey).first();
+  if (existing) {
+    if (existing.status === "under_review" && !existing.blupal_invoice_id) {
+      return json({ ok: false, error: "invoice_creation_outcome_unknown_manual_review", invoice: safeInvoiceView(existing) }, 409);
+    }
+    return json({ ok: true, duplicate: true, invoice: safeInvoiceView(existing) });
+  }
+  if (externalId) {
+    const duplicateExternal = await env.DB.prepare("SELECT id FROM invoices WHERE merchant_id=? AND external_id=? LIMIT 1")
+      .bind(context.merchant.merchant_id, externalId).first();
+    if (duplicateExternal) return json({ ok: false, error: "external_id_already_used" }, 409);
+  }
+
+  let market;
+  try { market = await getGramMarketQuote(env); }
+  catch (error) { return json({ ok: false, error: String(error?.message || "bitpin_market_unavailable") }, 503); }
+  if (market.quote_currency !== "IRT" || !market.symbol.endsWith("_IRT")) {
+    return json({ ok: false, error: "bitpin_market_currency_not_supported" }, 503);
+  }
+  let referencePriceMicro;
+  let topAskDepthNano;
+  try {
+    referencePriceMicro = parseDecimalScaled(market.buy_price, 5);
+    topAskDepthNano = parseDecimalScaled(market.buy_depth, 9);
+  } catch {
+    return json({ ok: false, error: "bitpin_market_quote_invalid" }, 503);
+  }
+  const feePpm = Math.max(0, Math.min(100000, Math.trunc(Number(context.merchant.default_fee_ppm || 0))));
+  const spreadPpm = Math.max(0, Math.min(100000, Math.trunc(Number(context.merchant.default_spread_ppm || 0))));
+  const amountBig = BigInt(amountToman);
+  const serviceFee = ceilDiv(amountBig * BigInt(feePpm), 1000000n);
+  const netAmount = amountBig - serviceFee;
+  if (netAmount <= 0n) return json({ ok: false, error: "invoice_net_amount_invalid" }, 400);
+  const lockedPriceMicro = ceilDiv(referencePriceMicro * (1000000n + BigInt(spreadPpm)), 1000000n);
+  const gramNano = (netAmount * 1000000000000000n) / lockedPriceMicro;
+  if (gramNano <= 0n || gramNano > BigInt(Number.MAX_SAFE_INTEGER)) return json({ ok: false, error: "invoice_gram_amount_out_of_range" }, 400);
+  if (gramNano > topAskDepthNano) {
+    return json({ ok: false, error: "bitpin_top_ask_depth_insufficient", available_gram_nano: topAskDepthNano.toString() }, 409);
+  }
+  const now = new Date();
+  const quotedAt = now.toISOString();
+  const quoteExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+  const quoteId = crypto.randomUUID();
+  const invoiceId = crypto.randomUUID();
+  const amountIrr = amountToman * 10;
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO price_quotes(id,merchant_id,amount_toman,asset_symbol,network_code,market_symbol,reference_price_toman_micro,locked_price_toman_micro,gram_amount_nano,service_fee_toman,fee_ppm,spread_ppm,price_source,quoted_at,expires_at,status) " +
+      "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,'reserved')"
+    ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
+    env.DB.prepare(
+      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,created_at,updated_at) " +
+      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?)"
+    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,quotedAt,quotedAt)
+  ]);
+  let providerInvoice;
+  try {
+    providerInvoice = await createBlupalInvoice(env, amountIrr);
+  } catch (error) {
+    const unknown = error instanceof BlupalApiError ? error.outcomeUnknown : true;
+    const errorCode = String(error?.code || error?.message || "blupal_create_failed").slice(0, 100);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE invoices SET status=?,blupal_status=?,payment_provider_error=?,updated_at=? WHERE id=? AND status='created'")
+        .bind(unknown ? "under_review" : "failed",unknown ? "UNKNOWN" : "REJECTED",errorCode,new Date().toISOString(),invoiceId),
+      env.DB.prepare("UPDATE price_quotes SET status=? WHERE id=? AND status='reserved'")
+        .bind(unknown ? "reserved" : "released",quoteId)
+    ]);
+    return json({ ok: false, error: unknown ? "blupal_create_outcome_unknown_manual_review" : "blupal_invoice_create_failed", invoice_id: invoiceId }, unknown ? 502 : 502);
+  }
+  const createdAt = new Date().toISOString();
+  await env.DB.prepare(
+    "UPDATE invoices SET status='waiting_for_bank',blupal_invoice_id=?,blupal_payment_link=?,blupal_card_number=?,blupal_amount_irr=?,blupal_final_amount_irr=?,blupal_mode=?,blupal_status='PENDING',blupal_last_checked_at=?,updated_at=? WHERE id=? AND status='created'"
+  ).bind(providerInvoice.invoice_id,providerInvoice.payment_link,providerInvoice.card_number,providerInvoice.amount_irr,providerInvoice.final_amount_irr,providerInvoice.mode,createdAt,createdAt,invoiceId).run();
+  const row = await env.DB.prepare(
+    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
+    "blupal_invoice_id,blupal_payment_link,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
+    "FROM invoices WHERE id=? LIMIT 1"
+  ).bind(invoiceId).first();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(),context.user.id,"blupal_invoice_created","invoice",invoiceId,JSON.stringify({merchant_id:context.merchant.merchant_id,amount_toman:amountToman,blupal_invoice_id:providerInvoice.invoice_id})).run();
+  return json({ ok: true, invoice: safeInvoiceView(row) }, 201);
+}
+async function reconcileBlupalInvoice(env, invoice, providerStatus) {
+  const now = new Date().toISOString();
+  const payloadHash = await sha256(JSON.stringify(providerStatus));
+  const exactAmounts = Number(providerStatus.amount_irr) === Number(invoice.blupal_amount_irr) &&
+    Number(providerStatus.final_amount_irr) === Number(invoice.blupal_final_amount_irr);
+  if (providerStatus.status === "PENDING") {
+    await env.DB.prepare("UPDATE invoices SET blupal_status='PENDING',blupal_last_checked_at=?,updated_at=? WHERE id=?")
+      .bind(now,now,invoice.id).run();
+    return { status: invoice.status, paid: false };
+  }
+  if (providerStatus.status === "EXPIRED" || providerStatus.status === "CANCELED") {
+    const next = providerStatus.status === "EXPIRED" ? "expired" : "cancelled";
+    await env.DB.batch([
+      env.DB.prepare("UPDATE invoices SET status=?,blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,updated_at=? WHERE id=? AND status IN ('created','waiting_for_bank')")
+        .bind(next,providerStatus.status,now,payloadHash,now,invoice.id),
+      env.DB.prepare("UPDATE price_quotes SET status='released' WHERE id=? AND status='reserved'").bind(invoice.price_quote_id)
+    ]);
+    return { status: next, paid: false };
+  }
+  if (providerStatus.status !== "PAID" || providerStatus.mode !== "live" || !exactAmounts || !providerStatus.transaction_id) {
+    await env.DB.prepare("UPDATE invoices SET status='under_review',blupal_status=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error='blupal_payment_verification_mismatch',updated_at=? WHERE id=?")
+      .bind(providerStatus.status || "UNKNOWN",now,payloadHash,now,invoice.id).run();
+    return { status: "under_review", paid: true, verified: false };
+  }
+  const existingTransaction = await env.DB.prepare(
+    "SELECT id,matched_invoice_id FROM bank_transactions WHERE provider='blupal' AND provider_transaction_id=? LIMIT 1"
+  ).bind(providerStatus.transaction_id).first();
+  if (existingTransaction && existingTransaction.matched_invoice_id !== invoice.id) {
+    await env.DB.prepare("UPDATE invoices SET status='under_review',blupal_status='PAID',blupal_last_checked_at=?,payment_provider_error='blupal_transaction_already_linked',updated_at=? WHERE id=?")
+      .bind(now,now,invoice.id).run();
+    return { status: "under_review", paid: true, verified: false };
+  }
+  if (invoice.status === "bank_confirmed" || invoice.status === "asset_acquired" || invoice.status === "credited" || invoice.status === "batched" || invoice.status === "payout_pending" || invoice.status === "completed") {
+    return { status: invoice.status, paid: true, duplicate: true, verified: true };
+  }
+  const quoteValid = Boolean(invoice.quote_expires_at && invoice.quote_expires_at >= now);
+  const nextStatus = quoteValid ? "bank_confirmed" : "under_review";
+  const bankStatus = quoteValid ? "confirmed" : "review";
+  const occurredAt = now;
+  const statements = [
+    env.DB.prepare(
+      "UPDATE invoices SET status=?,blupal_status='PAID',blupal_transaction_id=?,blupal_confirmed_at=?,paid_at=?,blupal_last_checked_at=?,blupal_payload_hash=?,payment_provider_error=?,updated_at=? WHERE id=? AND status IN ('created','waiting_for_bank','under_review')"
+    ).bind(nextStatus,providerStatus.transaction_id,now,now,now,payloadHash,quoteValid ? null : "payment_received_after_quote_expiry",now,invoice.id),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO bank_transactions(id,provider,provider_transaction_id,amount_toman,direction,status,occurred_at,payer_reference,matched_invoice_id,raw_payload_hash,matched_at) " +
+      "VALUES(?,'blupal',?,?,'credit',?,?,NULL,?,?,?)"
+    ).bind(crypto.randomUUID(),providerStatus.transaction_id,invoice.amount_toman,bankStatus,occurredAt,invoice.id,payloadHash,now),
+    env.DB.prepare("UPDATE price_quotes SET status=? WHERE id=? AND status='reserved'")
+      .bind(quoteValid ? "consumed" : "released",invoice.price_quote_id),
+    env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,NULL,?,?,?,?,?)")
+      .bind(crypto.randomUUID(),"blupal_payment_"+(quoteValid ? "confirmed" : "review"),"invoice",invoice.id,JSON.stringify({provider_transaction_id:providerStatus.transaction_id,quote_valid:quoteValid}))
+  ];
+  await env.DB.batch(statements);
+  return { status: nextStatus, paid: true, verified: true, quote_valid: quoteValid };
+}
+async function refreshMerchantInvoice(request, env, invoiceId) {
+  const context = await merchantContext(request, env);
+  if (context.response) return context.response;
+  const invoice = await env.DB.prepare(
+    "SELECT * FROM invoices WHERE id=? AND merchant_id=? AND payment_provider='blupal' LIMIT 1"
+  ).bind(invoiceId,context.merchant.merchant_id).first();
+  if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
+  if (!invoice.blupal_invoice_id) return json({ ok: false, error: "provider_invoice_not_available", status: invoice.status }, 409);
+  let providerStatus;
+  try { providerStatus = await getBlupalInvoice(env,invoice.blupal_invoice_id); }
+  catch (error) { return json({ ok: false, error: String(error?.code || "blupal_status_unavailable") }, 502); }
+  const result = await reconcileBlupalInvoice(env,invoice,providerStatus);
+  const refreshed = await env.DB.prepare("SELECT * FROM invoices WHERE id=? LIMIT 1").bind(invoice.id).first();
+  return json({ ok: true, result, invoice: safeInvoiceView(refreshed) });
+}
+async function blupalWebhook(request, env) {
+  if (!blupalCredentialStatus(env).configured) return json({ ok: false, error: "blupal_live_api_key_not_configured" }, 503);
+  let payload;
+  try { payload = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const providerInvoiceId = String(payload?.invoice_id ?? "");
+  if (!/^\d{1,20}$/.test(providerInvoiceId) || payload?.event !== "payment.completed" || payload?.status !== "PAID" || payload?.mode !== "live") {
+    return json({ ok: false, error: "invalid_blupal_webhook_event" }, 400);
+  }
+  const invoice = await env.DB.prepare(
+    "SELECT * FROM invoices WHERE payment_provider='blupal' AND blupal_invoice_id=? LIMIT 1"
+  ).bind(providerInvoiceId).first();
+  if (!invoice) return json({ ok: true, ignored: true });
+  const now = new Date().toISOString();
+  const payloadHash = await sha256(JSON.stringify(payload));
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO blupal_webhook_events(id,blupal_invoice_id,event_type,payload_hash,invoice_id,verification_status,received_at) VALUES(?,?,?,?,?,'received',?)"
+  ).bind(crypto.randomUUID(),providerInvoiceId,"payment.completed",payloadHash,invoice.id,now).run();
+  let providerStatus;
+  try { providerStatus = await getBlupalInvoice(env,providerInvoiceId); }
+  catch (error) {
+    await env.DB.prepare("UPDATE blupal_webhook_events SET verification_status='review' WHERE blupal_invoice_id=? AND event_type='payment.completed' AND payload_hash=?")
+      .bind(providerInvoiceId,payloadHash).run();
+    return json({ ok: false, error: String(error?.code || "blupal_status_unavailable") }, 503);
+  }
+  const result = await reconcileBlupalInvoice(env,invoice,providerStatus);
+  await env.DB.prepare(
+    "UPDATE blupal_webhook_events SET verification_status=?,verified_at=? WHERE blupal_invoice_id=? AND event_type='payment.completed' AND payload_hash=?"
+  ).bind(result.verified ? "verified" : result.paid ? "review" : "rejected",new Date().toISOString(),providerInvoiceId,payloadHash).run();
+  return json({ ok: true, verified: Boolean(result.verified), result });
+}
+
 function integrationReadiness(env) {
   const bankProvider = String(env.BANK_PROVIDER || "").trim().toLowerCase();
   const bankCredentialsPresent = Boolean(
@@ -421,21 +694,31 @@ function integrationReadiness(env) {
   let bitpin;
   try { bitpin = bitpinCredentialStatus(env); }
   catch { bitpin = { configured: Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY), api_base_valid: false, market_symbol: String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT") }; }
+  const blupal = blupalCredentialStatus(env);
+  const blupalLiveSwitch = String(env.BLUPAL_LIVE_PAYMENTS_ENABLED || "").toLowerCase() === "true";
   const treasuryCredentialsPresent = Boolean(env.TON_TREASURY_ADDRESS && env.TON_TREASURY_PRIVATE_KEY && env.TON_RPC_URL);
   const liveSwitch = String(env.LIVE_OPERATIONS_ENABLED || "").toLowerCase() === "true";
+  const bitpinTradingAdapterImplemented = false;
+  const tonPayoutAdapterImplemented = false;
+  const bitpinTradingReady = bitpinTradingAdapterImplemented && Boolean(env.BITPIN_API_KEY && env.BITPIN_SECRET_KEY) && String(env.BITPIN_LIVE_TRADING_ENABLED || "").toLowerCase() === "true";
+  const tonPayoutReady = tonPayoutAdapterImplemented && treasuryCredentialsPresent && String(env.TON_LIVE_PAYOUTS_ENABLED || "").toLowerCase() === "true";
+  const canAcceptPayments = blupal.configured && blupalLiveSwitch && liveSwitch && bitpinTradingReady && tonPayoutReady;
   return {
-    mode: "production_setup_pending",
-    live_operations_enabled: false,
-    can_accept_payments: false,
+    mode: canAcceptPayments ? "production" : "production_setup_pending",
+    live_operations_enabled: canAcceptPayments,
+    can_accept_payments: canAcceptPayments,
+    payment_gateway: { provider: "blupal", configured: blupal.configured, live_switch_enabled: blupalLiveSwitch, invoice_adapter_implemented: true },
     bank: { provider: bankProvider || null, credentials_present: bankCredentialsPresent, adapter_implemented: false, configured: false },
-    bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, market_data_adapter_implemented: true, private_trading_adapter_implemented: false, private_trading_ready: false },
-    treasury: { credentials_present: treasuryCredentialsPresent, adapter_implemented: false, configured: false, network: "TON", asset: "GRAM" },
+    blupal: { ...blupal, live_switch_enabled: blupalLiveSwitch, can_create_invoices: canAcceptPayments },
+    bitpin: { credentials_configured: bitpin.configured, api_base_valid: bitpin.api_base_valid !== false, market_symbol: bitpin.market_symbol, market_data_adapter_implemented: true, private_trading_adapter_implemented: bitpinTradingAdapterImplemented, private_trading_ready: bitpinTradingReady },
+    treasury: { credentials_present: treasuryCredentialsPresent, adapter_implemented: tonPayoutAdapterImplemented, configured: tonPayoutReady, network: "TON", asset: "GRAM" },
     live_switch_enabled: liveSwitch,
     missing: [
-      "bank_provider_adapter",
-      ...(!bankCredentialsPresent ? ["bank_provider_credentials"] : []),
+      ...(!blupal.configured ? ["blupal_live_api_key"] : []),
+      ...(!blupalLiveSwitch ? ["blupal_live_payments_switch"] : []),
+      ...(!bitpinTradingAdapterImplemented ? ["bitpin_private_trading_adapter"] : []),
       ...(!bitpin.configured ? ["bitpin_api_credentials"] : []),
-      "ton_treasury_signing_adapter",
+      ...(!tonPayoutAdapterImplemented ? ["ton_payout_signing_adapter"] : []),
       ...(!treasuryCredentialsPresent ? ["ton_treasury_credentials"] : []),
       ...(!liveSwitch ? ["live_operations_switch"] : [])
     ]
@@ -491,7 +774,7 @@ async function route(request, env) {
       ok: true, product: "GRAM PAY", asset_symbol: "GRAM", network_code: "TON",
       languages: ["fa", "en"], themes: ["light", "dark"], settlement_interval_minutes: 60,
       operating_mode: readiness.mode,
-      features: { market_data: true, invoices: false, bank_verification: false, live_exchange_orders: false, withdrawals: false }
+      features: { market_data: true, invoices: readiness.can_accept_payments, bank_verification: false, live_exchange_orders: false, withdrawals: false }, payment_provider: "blupal"
     });
   }
   if (method === "GET" && path === "/api/v1/public/market/gram") {
@@ -521,6 +804,20 @@ async function route(request, env) {
     const user = await getSessionUser(request, env);
     return user ? json({ ok: true, user: safeUser(user) }) : json({ ok: false, error: "unauthorized" }, 401);
   }
+  if (method === "GET" && path === "/api/v1/merchant/invoices") {
+    return await merchantInvoiceList(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/merchant/invoices") {
+    return await createMerchantInvoice(request, env);
+  }
+  const merchantInvoiceRefreshMatch = path.match(/^\\/api\\/v1\\/merchant\\/invoices\\/([a-f0-9-]+)\\/refresh$/i);
+  if (method === "POST" && merchantInvoiceRefreshMatch) {
+    return await refreshMerchantInvoice(request, env, merchantInvoiceRefreshMatch[1]);
+  }
+  if (method === "POST" && path === "/api/v1/webhooks/blupal") {
+    return await blupalWebhook(request, env);
+  }
+
   if (method === "GET" && path === "/api/v1/admin/overview") {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
@@ -555,7 +852,7 @@ async function route(request, env) {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
     const result = await env.DB.prepare(
-      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,m.display_name AS merchant_name " +
+      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr,m.display_name AS merchant_name " +
       "FROM invoices i JOIN merchants m ON m.id=i.merchant_id ORDER BY i.created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, invoices: result.results || [] });
