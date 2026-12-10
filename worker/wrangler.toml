@@ -1,0 +1,13 @@
+name = "gram-pay-api"
+main = "src/index.js"
+compatibility_date = "2026-12-10"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gram-pay-db"
+database_id = "bc6337c8-a965-43c4-af5b-717c99d8361e"
+migrations_dir = "../cloudflare/migrations"
