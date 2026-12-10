@@ -67,6 +67,9 @@ if (APP_HTML.includes("pendingInvoiceIdempotencyKey") || !APP_HTML.includes('"gp
 if (!APP_HTML.includes('invoice.card_number && invoice.status==="waiting_for_bank"')) {
   throw new Error("Unverified invoices must not expose destination card details.");
 }
+if (!APP_HTML.includes("شناسه فاکتور واقعی Live برای تأیید اتصال") || !APP_HTML.includes("blupalVerified")) {
+  throw new Error("The admin UI must clearly show the required read-only BluPal Live verification gate.");
+}
 const mobileAdminNav = APP_HTML.slice(APP_HTML.indexOf('id="mobileAdminNav"'), APP_HTML.indexOf("</nav>", APP_HTML.indexOf('id="mobileAdminNav"')));
 if (!mobileAdminNav.includes('data-page="admin-integrations"')) {
   throw new Error("Mobile admin navigation is missing the integration settings page.");
