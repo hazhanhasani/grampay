@@ -8,37 +8,59 @@
 - D1 binding: `DB`
 - D1 UUID: `bc6337c8-a965-43c4-af5b-717c99d8361e`
 
-The deployed Worker is in `production_setup_pending` mode. It does not fabricate simulated financial activity. It supports Telegram authentication, merchant onboarding, admin review, read-only Bitpin GRAM market data, merchant TON wallet registration, and a provider-neutral GRAM PAY checkout page. The fiat provider is called only from the Worker; the provider-hosted payment link is discarded and never sent to the browser. Live invoice issuance remains locked until the Bitpin trading and TON payout chain is implemented and enabled.
+The Worker supports Telegram authentication, merchant onboarding, admin review, BluPal fiat invoices, GRAM PAY checkout, Bitpin public market pricing, merchant TON wallet registration, merchant API keys, outgoing signed webhooks and scheduled delivery retries.
 
-## Configure as Worker secrets/variables
-- `TELEGRAM_BOT_TOKEN` — secret; never commit it.
+## Configure Worker secrets and variables
+
+### Required secrets
+- `TELEGRAM_BOT_TOKEN` — Telegram bot token.
 - `TELEGRAM_WEBHOOK_SECRET` — secret header value for Telegram webhook validation.
 - `ADMIN_TELEGRAM_IDS` — comma-separated numeric Telegram IDs authorized as admins.
-- `ALLOWED_ORIGINS` — comma-separated exact origins for a separately hosted Mini App frontend.
-- `BLUPAL_API_KEY` — secret; use a `blu_live_...` key only. Never expose it to the Mini App or commit it.
-- `BLUPAL_LIVE_PAYMENTS_ENABLED` — non-secret boolean switch; keep `false` until the full automated conversion and payout chain has passed production approval.
-- Callback/Webhook URL to register in the payment provider's API Key settings: `https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/webhooks/blupal`. This is a server-to-server notification endpoint, not a customer redirect.
-- `BITPIN_API_KEY` and `BITPIN_SECRET_KEY` — private Bitpin credentials; do not paste them into chat.
-- `BITPIN_API_BASE` — optional; must be `https://api.bitpin.org`, `https://api.bitpin.ir` or `https://api.bitpin.market`.
-- `BITPIN_MARKET_SYMBOL` — optional; defaults to `GRAM_IRT`. The public quote endpoint validates the market on every request.
-- `BANK_PROVIDER`, `ZIBAL_ACCESS_TOKEN`, `ZIBAL_ACCOUNT_NUMBER` — reserved for the selected bank adapter; do not set until that adapter is implemented.
-- `TON_TREASURY_ADDRESS`, `TON_TREASURY_PRIVATE_KEY`, `TON_RPC_URL` — reserved for the TON treasury adapter; do not set until its signing and payout implementation is reviewed.
-- `BITPIN_LIVE_TRADING_ENABLED` — reserved safety switch; keep disabled until the private Bitpin order adapter is implemented and verified.
-- `TON_LIVE_PAYOUTS_ENABLED` — reserved safety switch; keep disabled until TON signing and payout controls are implemented and verified.
-- `LIVE_OPERATIONS_ENABLED` — final safety switch; keep disabled until every provider and the production pilot are approved.
+- `APP_CONFIG_ENCRYPTION_KEY` — dedicated high-entropy secret used to encrypt integration and webhook secrets at rest.
+- `BLUPAL_API_KEY` — BluPal Live API key. Keep it server-side; never expose it to the Mini App.
 
-The Worker exposes `GET/POST /api/v1/merchant/wallets`, `GET/POST /api/v1/merchant/invoices`, `POST /api/v1/merchant/invoices/{id}/refresh`, `GET /api/v1/public/invoices/{token}`, and `POST /api/v1/webhooks/blupal`. Customers receive a GRAM PAY-owned `/pay/{token}` page with the exact transfer amount and destination card; they are not redirected to the provider checkout. Provider callbacks are verified by a fresh server-to-server invoice lookup. See `docs/BLUPAL_INTEGRATION.md`.
+### BluPal collection settings
+- `BLUPAL_LIVE_PAYMENTS_ENABLED` — explicit boolean switch for live invoice creation. Leave false until the full fiat-to-GRAM fulfilment and ledger flow is ready for a controlled launch.
+- Callback/Webhook URL: `https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/webhooks/blupal`. This is a server-to-server notification endpoint, not a customer redirect.
+- `BLUPAL_TEST_INVOICE_ID` — optional existing Live invoice ID for a read-only API status check. The connection test never creates an invoice.
 
-Never commit bot tokens, BluPal or Bitpin credentials, bank credentials, private keys, or webhook secrets.
+### Bitpin market-data settings
+- `BITPIN_API_BASE` — optional; one of `https://api.bitpin.org`, `https://api.bitpin.ir` or `https://api.bitpin.market`.
+- `BITPIN_MARKET_SYMBOL` — optional; defaults to `GRAM_IRT`.
+- No Bitpin API key or secret is required. The Worker does not authenticate to Bitpin, access private account data, place orders, deposit or withdraw assets. Legacy private Bitpin credentials are removed from the encrypted integration settings.
 
-The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order.
+### TON and treasury settings
+- `TON_RPC_URL` — optional TON Center API v2 mainnet URL.
+- `TON_RPC_API_KEY` — optional TON Center API key.
+- `TON_TREASURY_ADDRESS` — treasury address, once the custody and deposit attribution design is approved.
+- Do not place an unrestricted hot-wallet private key in browser code or ordinary Worker variables. Automated TON withdrawals require an isolated signer or managed custody service, strict limits and independent security review.
+- TON deposit monitoring and automated withdrawal signing are not enabled in this release.
 
-TON wallet addresses can be registered by an approved merchant owner/admin. The optional Memo/Comment is stored with the destination; wallet records start as `pending` and require admin review before payout use. The TON payout adapter is not yet enabled.
+### Other settings
+- `BANK_PROVIDER`, `BANK_API_BASE`, `BANK_API_TOKEN`, `BANK_ACCOUNT_ID`, `ZIBAL_ACCESS_TOKEN`, and `ZIBAL_ACCOUNT_NUMBER` are reserved for a future bank adapter. Bank statement ingestion and automated bank matching are not enabled.
+- `LIVE_OPERATIONS_ENABLED` and `TON_LIVE_PAYOUTS_ENABLED` remain safety switches; do not enable them before the TON deposit and payout adapters pass a production review.
+- `ALLOWED_ORIGINS` is a comma-separated list of exact origins if the Mini App is served from a separate frontend.
 
-New Telegram users must submit a merchant application before entering the main workspace. Applications are stored in `merchant_applications`; administrators review them from the **Merchants** section. Approval creates the merchant account and owner membership, then unlocks the Mini App for that Telegram account. Rejected applicants can update and resubmit their application.
+## Merchant API and webhooks
 
+- API key management: `GET/POST /api/v1/merchant/api-keys`, `POST /api/v1/merchant/api-keys/{id}/revoke`.
+- Merchant API authentication: `Authorization: Bearer gp_live_<secret>`.
+- Webhook management: `GET/POST /api/v1/merchant/webhooks`, `POST /api/v1/merchant/webhooks/{id}/rotate`, `POST /api/v1/merchant/webhooks/{id}/disable`, and `GET /api/v1/merchant/webhooks/{id}/deliveries`.
+- Supported events: `invoice.created`, `invoice.payment_confirmed`, `invoice.payment_review`, and `invoice.expired`.
+- Outgoing webhook deliveries are signed with HMAC-SHA256 and retried by a one-minute Cron Trigger. See `docs/API.md` for the exact signature format and scopes.
 
-## Live endpoints
-- `GET /api/v1/public/market/gram` — read-only Bitpin order-book quote.
-- `GET /api/v1/admin/integrations` — admin-only production integration checklist.
-- `GET /api/v1/admin/wallets` and `POST /api/v1/admin/wallets/{id}/verify|disable` — admin wallet review.
+## Telegram bot commands
+
+The bot menu exposes `/start`, `/help`, `/status`, `/invoice`, `/wallet`, and `/api`. Invoice, wallet and API commands deep-link to their Mini App sections.
+
+## D1 migrations
+
+The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order, including `0005_api_keys_and_webhook_delivery.sql`, before deploying code that uses the new columns.
+
+## Wallet and payment boundaries
+
+Merchant destination wallets are mainnet TON addresses. Memo/Comment is optional and stored separately. New wallets start as pending and require admin review. A verified wallet does not itself trigger an on-chain transfer.
+
+A BluPal `payment.completed` callback is only a notification. The Worker performs a fresh server-to-server invoice lookup and verifies Live mode, PAID status, exact amounts and transaction ID. A verified fiat payment is not the same as a completed GRAM transfer.
+
+Never commit bot tokens, BluPal credentials, API keys, webhook secrets, treasury signer material or bank credentials.
