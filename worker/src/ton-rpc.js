@@ -1,3 +1,4 @@
+import { classifyFetchFailure } from "./integration-helpers.js";
 const TONCENTER_HOST = "toncenter.com";
 export const DEFAULT_TON_RPC_URL = "https://toncenter.com/api/v2";
 
@@ -37,8 +38,8 @@ export async function testTonRpcConnection(env) {
       redirect: "error",
       signal: AbortSignal.timeout(8000)
     });
-  } catch {
-    throw new Error("ton_rpc_network_unavailable");
+  } catch (error) {
+    throw new Error("ton_rpc_network_unavailable:" + classifyFetchFailure(error));
   }
 
   const payload = await response.json().catch(() => null);
