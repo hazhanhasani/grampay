@@ -14,6 +14,7 @@
 - D1 UUID: `bc6337c8-a965-43c4-af5b-717c99d8361e`
 - Worker: `gram-pay-api`
 - D1 binding: `DB`
+- Worker URL: https://gram-pay-api.hazhanhasani4268.workers.dev
 - Worker subdomain: `hazhanhasani4268`
 
 ## Security invariants
