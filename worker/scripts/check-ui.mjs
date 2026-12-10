@@ -33,8 +33,19 @@ const mobileAdminNav = APP_HTML.slice(APP_HTML.indexOf('id="mobileAdminNav"'), A
 if (!mobileAdminNav.includes('data-page="admin-integrations"')) {
   throw new Error("Mobile admin navigation is missing the integration settings page.");
 }
-if (/<label[^>]*>[\s\S]*?<label class="integration-secret-clear">/.test(APP_HTML)) {
-  throw new Error("Nested labels found in integration settings form.");
+const applicationMarkup = APP_HTML.replace(/<script\b[\s\S]*?<\/script>/gi, "");
+let openLabels = 0;
+for (const token of applicationMarkup.match(/<\/?label\b[^>]*>/gi) || []) {
+  if (/^<\/label/i.test(token)) {
+    openLabels = Math.max(0, openLabels - 1);
+  } else {
+    if (openLabels > 0) throw new Error("Nested labels found in integration settings form.");
+    openLabels += 1;
+  }
+}
+if (openLabels !== 0) throw new Error("Unbalanced labels found in integration settings form.");
+if (!APP_HTML.includes('id="blupalWebhookUrl"') || !APP_HTML.includes('id="copyBlupalWebhookUrl"')) {
+  throw new Error("BluPal webhook callback control is missing.");
 }
 if (APP_HTML.includes("SIMULATION MODE") || APP_HTML.includes("حالت شبیه‌سازی") || APP_HTML.includes("simulation mode")) {
   throw new Error("Stale simulation-mode copy remains in the Mini App.");
