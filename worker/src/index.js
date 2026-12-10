@@ -1323,6 +1323,20 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
     providerFinalAmountValid &&
     (invoice.blupal_final_amount_irr == null || providerFinalAmount === Number(invoice.blupal_final_amount_irr));
 
+  const paidStates = ["bank_confirmed","asset_acquired","credited","batched","payout_pending","completed"];
+  if (paidStates.includes(invoice.status) || invoice.paid_at || invoice.blupal_transaction_id) {
+    const sameVerifiedPayment = providerStatus.status === "PAID" &&
+      providerStatus.mode === "live" && exactAmounts &&
+      Boolean(providerStatus.transaction_id) &&
+      String(providerStatus.transaction_id) === String(invoice.blupal_transaction_id || "");
+    return {
+      status: invoice.status,
+      paid: true,
+      duplicate: true,
+      verified: sameVerifiedPayment
+    };
+  }
+
   if (providerStatus.status === "PENDING" && providerStatus.mode === "live" && exactAmounts) {
     const recoverableCreate = invoice.status === "under_review" &&
       String(invoice.payment_provider_error || "").startsWith("blupal_invalid_invoice_create_response") &&
@@ -1367,9 +1381,6 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
     await env.DB.prepare("UPDATE invoices SET status='under_review',blupal_status='PAID',blupal_last_checked_at=?,payment_provider_error='blupal_transaction_already_linked',updated_at=? WHERE id=?")
       .bind(now,now,invoice.id).run();
     return { status: "under_review", paid: true, verified: false };
-  }
-  if (invoice.status === "bank_confirmed" || invoice.status === "asset_acquired" || invoice.status === "credited" || invoice.status === "batched" || invoice.status === "payout_pending" || invoice.status === "completed") {
-    return { status: invoice.status, paid: true, duplicate: true, verified: true };
   }
   const quoteValid = Boolean(invoice.quote_expires_at && invoice.quote_expires_at >= now);
   const nextStatus = quoteValid ? "bank_confirmed" : "under_review";
