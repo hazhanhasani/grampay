@@ -124,9 +124,34 @@ async function telegramWebhook(request, env) {
   }
   const update = await request.json();
   if (!Number.isInteger(update.update_id)) return json({ ok: false, error: "invalid_update" }, 400);
-  await env.DB.prepare("INSERT OR IGNORE INTO telegram_updates(update_id,payload_json) VALUES(?,?)")
+  const stored = await env.DB.prepare("INSERT OR IGNORE INTO telegram_updates(update_id,payload_json) VALUES(?,?)")
     .bind(update.update_id, JSON.stringify(update)).run();
-  return json({ ok: true });
+  if (stored.meta && stored.meta.changes === 0) return json({ ok: true, duplicate: true });
+
+  try {
+    const message = update.message;
+    const text = String(message && message.text || "").trim();
+    const command = text.split(" ")[0].split("@")[0].toLowerCase();
+    if (message && message.chat && message.chat.id && message.chat.type === "private" && (command === "/start" || command === "/help")) {
+      const appUrl = new URL("/", request.url).toString();
+      const isStart = command === "/start";
+      await telegramApi(env, "sendMessage", {
+        chat_id: message.chat.id,
+        text: isStart
+          ? "به GRAM PAY خوش آمدید 💎\n\nدرگاه هوشمند پرداخت و مدیریت تراکنش‌ها. برای ورود به پنل، دکمه زیر را بزنید."
+          : "برای ورود به پنل GRAM PAY از دکمه زیر استفاده کنید. در صورت نیاز، راهنمای سامانه از داخل پنل در دسترس است.",
+        reply_markup: {
+          inline_keyboard: [[{ text: "🚀 ورود به GRAM PAY", web_app: { url: appUrl } }]]
+        },
+        disable_web_page_preview: true
+      });
+    }
+    return json({ ok: true });
+  } catch (error) {
+    await env.DB.prepare("DELETE FROM telegram_updates WHERE update_id = ?").bind(update.update_id).run().catch(() => {});
+    console.error("GRAM PAY Telegram update handling failed", String(error && error.message || "unknown"));
+    return json({ ok: false, error: "telegram_update_handling_failed" }, 502);
+  }
 }
 
 async function telegramApi(env, method, payload) {
