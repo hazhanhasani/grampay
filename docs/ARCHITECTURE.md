@@ -3,7 +3,7 @@
 ## Product decisions
 - Multi-merchant bank-transfer payment gateway with GRAM settlement.
 - Asset symbol: **GRAM**. Network code: **TON** (The Open Network).
-- Bank collection: shared account; matching requires a unique, verifiable bank/provider reference.
+- Fiat collection provider: **BluPal** is the primary payment gateway; shared-account collection is reconciled against BluPal invoice IDs and transaction IDs.
 - Settlement cadence: hourly batches, isolated per merchant.
 - Pricing: quote locked at invoice creation with finite expiry and inventory reservation.
 - Revenue: service fee plus conversion spread.
@@ -31,6 +31,10 @@
 - `GET /health` — Worker and D1 health.
 - `GET /api/v1/public/config` — public Mini App configuration.
 - `GET /api/v1/public/market/gram` — live, read-only GRAM/IRT order-book quote from Bitpin; returns unavailable if the configured GRAM market is not listed or tradable.
+- `POST /api/v1/merchant/invoices` — create a BluPal payment invoice from a locked GRAM price quote.
+- `GET /api/v1/merchant/invoices` — list the authenticated merchant's invoices.
+- `POST /api/v1/merchant/invoices/{id}/refresh` — server-side BluPal invoice status refresh.
+- `POST /api/v1/webhooks/blupal` — provider callback, verified by a fresh server-to-server invoice lookup.
 - `POST /api/v1/auth/telegram` — validate Telegram initData and issue a server session.
 - `GET /api/v1/me` — current authenticated user.
 - `GET /api/v1/admin/overview` — admin-only counts.
@@ -38,5 +42,11 @@
 - `GET /api/v1/admin/integrations` — admin-only provider readiness and missing integration checklist.
 - `POST /api/v1/webhooks/telegram` — Telegram webhook receiver, guarded by its secret header.
 
-## Not implemented yet
-Bank statement ingestion, invoice creation and quote reservation, authenticated Bitpin order placement, TON treasury signing and payouts, merchant API-key/webhook management, and settlement scheduling. These require a selected bank provider, Bitpin API credentials, a TON treasury implementation, legal/compliance approval, and end-to-end tests.
+## Implemented in the BluPal integration phase
+- Server-side BluPal live invoice creation and invoice status lookup, using `X-API-Key` and the `BLUPAL_API_KEY` Worker secret.
+- Integer Toman-to-Rial conversion and separate storage of BluPal's exact `final_amount` in Rial.
+- Ten-minute internal GRAM quote lock, idempotency on the GRAM PAY side, webhook event hash/audit records, and server-to-server verification before a payment is marked received.
+- Merchant invoice listing, refresh and payment-link display in the Mini App.
+
+## Still fail-closed / not implemented
+Authenticated Bitpin private order placement, TON treasury signing and payouts, automatic hourly conversion/settlement, bank statement ingestion independent of BluPal, merchant API-key/webhook management, and final ledger crediting. Real invoice issuance remains disabled until the entire conversion and payout chain is implemented, tested and explicitly enabled.
