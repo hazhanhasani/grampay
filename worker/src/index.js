@@ -1789,6 +1789,17 @@ async function route(request, env) {
       }
     });
   }
+  if (method === "GET" && path === "/api/v1") {
+    return json({
+      ok: true,
+      service: SERVICE,
+      api_version: "v1",
+      status_url: "/api/v1/status",
+      health_url: "/health",
+      documentation_url: "https://github.com/hazhanhasani/grampay/blob/main/docs/API.md",
+      settlement_model: "blupal_fiat_collection_manual_gram_settlement"
+    });
+  }
   if (method === "GET" && path === "/api/v1/status") {
     const readiness = integrationReadiness(env);
     return json({ service: SERVICE, status: "online", mode: readiness.mode, live_operations_enabled: readiness.live_operations_enabled });
@@ -1882,6 +1893,17 @@ async function route(request, env) {
   const merchantInvoiceRefreshMatch = path.match(/^\/api\/v1\/merchant\/invoices\/([a-f0-9-]+)\/refresh$/i);
   if (method === "POST" && merchantInvoiceRefreshMatch) {
     return await refreshMerchantInvoice(request, env, merchantInvoiceRefreshMatch[1]);
+  }
+  if (method === "GET" && path === "/api/v1/webhooks/blupal") {
+    const credentials = blupalCredentialStatus(env);
+    return json({
+      ok: true,
+      service: SERVICE,
+      endpoint: "blupal_callback",
+      accepted_method: "POST",
+      live_api_key_configured: credentials.configured,
+      verification: "server_side_invoice_status_lookup"
+    });
   }
   if (method === "POST" && path === "/api/v1/webhooks/blupal") {
     return await blupalWebhook(request, env);
