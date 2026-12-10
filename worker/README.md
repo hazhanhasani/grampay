@@ -1,6 +1,9 @@
 # GRAM PAY API Worker
 
 - Worker: `gram-pay-api`
+- API base URL: https://gram-pay-api.hazhanhasani4268.workers.dev
+- Health: https://gram-pay-api.hazhanhasani4268.workers.dev/health
+- Public config: https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/public/config
 - D1: `gram-pay-db`
 - D1 binding: `DB`
 - D1 UUID: `bc6337c8-a965-43c4-af5b-717c99d8361e`
