@@ -1131,9 +1131,9 @@ async function createMerchantInvoice(request, env) {
     return json({ ok: false, error: "invoice_amount_out_of_range", min_toman: minAmount, max_toman: maxAmount }, 400);
   }
   const existing = await env.DB.prepare(
-    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
-    "public_token,blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at,payment_provider_error " +
-    "FROM invoices WHERE merchant_id=? AND idempotency_key=? LIMIT 1"
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at,i.payment_provider_error " +
+    "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? AND i.idempotency_key=? LIMIT 1"
   ).bind(context.merchant.merchant_id, idempotencyKey).first();
   if (existing) {
     if (existing.status === "under_review" && !existing.blupal_invoice_id) {
