@@ -1188,7 +1188,7 @@ async function createMerchantInvoice(request, env) {
     env.DB.prepare(
       "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,payout_wallet_id,payout_wallet_address,payout_wallet_memo,created_at,updated_at) " +
       "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?,?,?,?)"
-    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,quotedAt,quotedAt)
+    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)
   ]);
   let providerInvoice;
   try {
@@ -1779,7 +1779,7 @@ async function route(request, env) {
     ).all();
     return json({ ok: true, invoices: result.results || [] });
   }
-  const manualPayoutMatch = path.match(/^\\/api\\/v1\\/admin\\/invoices\\/([a-f0-9-]+)\\/manual-payout$/i);
+  const manualPayoutMatch = path.match(/^\/api\/v1\/admin\/invoices\/([a-f0-9-]+)\/manual-payout$/i);
   if (method === "POST" && manualPayoutMatch) {
     return await adminManualGramPayout(request, env, manualPayoutMatch[1]);
   }
