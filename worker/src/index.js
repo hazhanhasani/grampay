@@ -247,6 +247,54 @@ async function adminConfigureTelegram(request, env) {
     return json({ ok: false, error: "telegram_setup_failed" }, 502);
   }
 }
+async function oneTimeTelegramBootstrap(request, env) {
+  const supplied = new URL(request.url).searchParams.get("key") || "";
+  const expected = env.TELEGRAM_SETUP_KEY || "";
+  if (!equal(new TextEncoder().encode(supplied), new TextEncoder().encode(expected))) {
+    return json({ ok: false, error: "not_found" }, 404);
+  }
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
+    return json({ ok: false, error: "telegram_secrets_missing" }, 503);
+  }
+  try {
+    const bot = await telegramApi(env, "getMe");
+    if (String(bot.username || "").toLowerCase() !== "grammpayrbot") {
+      return json({ ok: false, error: "telegram_bot_username_mismatch", bot_username: bot.username || null }, 409);
+    }
+    const appUrl = new URL("/", request.url).toString();
+    const webhookUrl = new URL("/api/v1/webhooks/telegram", request.url).toString();
+    await telegramApi(env, "setWebhook", {
+      url: webhookUrl,
+      secret_token: env.TELEGRAM_WEBHOOK_SECRET,
+      allowed_updates: ["message", "callback_query", "my_chat_member"],
+      drop_pending_updates: false
+    });
+    await telegramApi(env, "setChatMenuButton", {
+      menu_button: { type: "web_app", text: "GRAM PAY", web_app: { url: appUrl } }
+    });
+    await telegramApi(env, "setMyCommands", {
+      commands: [
+        { command: "start", description: "Open GRAM PAY" },
+        { command: "help", description: "GRAM PAY help" }
+      ]
+    });
+    const info = await telegramApi(env, "getWebhookInfo");
+    return json({
+      ok: true,
+      bot_username: bot.username,
+      webhook_url: info.url || webhookUrl,
+      pending_update_count: info.pending_update_count || 0,
+      last_error_date: info.last_error_date || null,
+      last_error_message: info.last_error_message || null,
+      menu_button_configured: true,
+      commands_configured: true
+    });
+  } catch (error) {
+    console.error("GRAM PAY one-time Telegram bootstrap failed", String(error?.message || "unknown"));
+    return json({ ok: false, error: "telegram_setup_failed" }, 502);
+  }
+}
+
 async function adminOverview(env) {
   const counts = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM merchants").first(),
@@ -357,6 +405,9 @@ async function route(request, env) {
       "FROM audit_logs ORDER BY created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, audit_logs: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/setup/telegram") {
+    return await oneTimeTelegramBootstrap(request, env);
   }
   if (method === "GET" && path === "/api/v1/admin/telegram/webhook") {
     return await adminTelegramWebhookStatus(request, env);
