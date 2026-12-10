@@ -521,7 +521,7 @@ async function publicInvoiceDetails(env, token) {
   else if (invoice.status === "expired") status = "expired";
   else if (invoice.status === "cancelled") status = "cancelled";
   const paymentAvailable = status === "pending" && Boolean(invoice.blupal_card_number) &&
-    Number.isSafeInteger(Number(invoice.blupal_final_amount_irr));
+    Number.isSafeInteger(Number(invoice.blupal_final_amount_irr)) && Number(invoice.blupal_final_amount_irr) > 0;
   if (status === "pending" && !paymentAvailable) status = "review";
   return json({
     ok: true,
@@ -585,12 +585,10 @@ function safeInvoiceView(row) {
     expires_at: row.expires_at,
     quote_expires_at: row.quote_expires_at,
     checkout_token: row.public_token,
+    can_refresh: Boolean(row.blupal_invoice_id),
     card_number: row.blupal_card_number,
-    blupal_amount_irr: row.blupal_amount_irr,
-    blupal_final_amount_irr: row.blupal_final_amount_irr,
-    blupal_status: row.blupal_status,
+    final_amount_irr: row.blupal_final_amount_irr,
     paid_at: row.paid_at,
-    blupal_confirmed_at: row.blupal_confirmed_at,
     created_at: row.created_at
   };
 }
@@ -615,7 +613,7 @@ async function merchantInvoiceList(request, env) {
     "FROM invoices WHERE merchant_id=? ORDER BY created_at DESC LIMIT 100"
   ).bind(context.merchant.merchant_id).all();
   const readiness = integrationReadiness(env);
-  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_accept_payments, payment_readiness: readiness.blupal });
+  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_accept_payments });
 }
 async function createMerchantInvoice(request, env) {
   const context = await merchantContext(request, env);
@@ -625,7 +623,7 @@ async function createMerchantInvoice(request, env) {
   }
   const readiness = integrationReadiness(env);
   if (!readiness.can_accept_payments) {
-    return json({ ok: false, error: "live_settlement_pipeline_not_ready", payment_readiness: readiness.blupal, missing: readiness.missing }, 503);
+    return json({ ok: false, error: "live_settlement_pipeline_not_ready", missing: readiness.missing }, 503);
   }
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
@@ -712,7 +710,7 @@ async function createMerchantInvoice(request, env) {
       env.DB.prepare("UPDATE price_quotes SET status=? WHERE id=? AND status='reserved'")
         .bind(unknown ? "reserved" : "released",quoteId)
     ]);
-    return json({ ok: false, error: unknown ? "blupal_create_outcome_unknown_manual_review" : "blupal_invoice_create_failed", invoice_id: invoiceId }, unknown ? 502 : 502);
+    return json({ ok: false, error: unknown ? "payment_create_outcome_unknown_manual_review" : "payment_invoice_create_failed", invoice_id: invoiceId }, 502);
   }
   const createdAt = new Date().toISOString();
   const directPaymentReady = Boolean(providerInvoice.card_number);
@@ -933,7 +931,7 @@ async function route(request, env) {
       ok: true, product: "GRAM PAY", asset_symbol: "GRAM", network_code: "TON",
       languages: ["fa", "en"], themes: ["light", "dark"], settlement_interval_minutes: 60,
       operating_mode: readiness.mode,
-      features: { market_data: true, invoices: readiness.can_accept_payments, bank_verification: false, live_exchange_orders: false, withdrawals: false }, payment_provider: undefined
+      features: { market_data: true, invoices: readiness.can_accept_payments, bank_verification: false, live_exchange_orders: false, withdrawals: false }
     });
   }
   const publicInvoiceMatch = path.match(/^\/api\/v1\/public\/invoices\/([a-f0-9]{32})$/i);
