@@ -1,4 +1,5 @@
 import { APP_HTML } from "../src/ui.js";
+import { CHECKOUT_HTML } from "../src/checkout.js";
 
 const inlineScripts = [...APP_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 if (inlineScripts.length !== 1) {
@@ -25,6 +26,12 @@ if (!APP_HTML.includes('id="adminIntegrationsContent"') || !APP_HTML.includes('i
 if (APP_HTML.includes("SIMULATION MODE") || APP_HTML.includes("حالت شبیه‌سازی") || APP_HTML.includes("simulation mode")) {
   throw new Error("Stale simulation-mode copy remains in the Mini App.");
 }
+const checkoutScript = [...CHECKOUT_HTML.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)];
+if (checkoutScript.length !== 1) throw new Error("Expected one checkout page script.");
+new Function(checkoutScript[0][1]);
+if (/blupal|بلوپال/i.test(CHECKOUT_HTML)) throw new Error("Provider branding must not appear on customer checkout.");
+const invoicePage = APP_HTML.slice(APP_HTML.indexOf('id="page-invoices"'), APP_HTML.indexOf('id="page-settlements"'));
+if (/blupal|بلوپال|payment_link/i.test(invoicePage)) throw new Error("Provider branding or hosted payment link leaked into merchant invoice UI.");
 const requiredOnboardingElements = [
   'id="merchantGate"',
   'id="merchantApplicationForm"',
@@ -33,7 +40,11 @@ const requiredOnboardingElements = [
   'id="adminApplicationsContent"',
   'id="merchantInvoiceForm"',
   'id="invoiceCreateSubmit"',
-  'id="merchantInvoicesContent"'
+  'id="merchantInvoicesContent"',
+  'id="merchantWalletForm"',
+  'id="merchantWalletMemo"',
+  'id="merchantWalletsContent"',
+  'id="adminWalletsContent"'
 ];
 for (const element of requiredOnboardingElements) {
   if (!APP_HTML.includes(element)) {
