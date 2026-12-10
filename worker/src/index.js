@@ -128,6 +128,100 @@ async function telegramWebhook(request, env) {
     .bind(update.update_id, JSON.stringify(update)).run();
   return json({ ok: true });
 }
+
+async function telegramApi(env, method, payload) {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("telegram_bot_token_missing");
+  const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, {
+    method: payload ? "POST" : "GET",
+    headers: payload ? { "content-type": "application/json" } : {},
+    body: payload ? JSON.stringify(payload) : undefined
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.ok) {
+    const description = String(data?.description || "telegram_api_error").slice(0, 180);
+    throw new Error("telegram_api_" + method + "_failed:" + description);
+  }
+  return data.result;
+}
+
+async function adminTelegramWebhookStatus(request, env) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
+    return json({ ok: false, error: "telegram_secrets_missing" }, 503);
+  }
+  try {
+    const [bot, info, menu] = await Promise.all([
+      telegramApi(env, "getMe"),
+      telegramApi(env, "getWebhookInfo"),
+      telegramApi(env, "getChatMenuButton")
+    ]);
+    return json({
+      ok: true,
+      bot_username: bot.username || null,
+      expected_bot: "grammpayrbot",
+      bot_matches: String(bot.username || "").toLowerCase() === "grammpayrbot",
+      webhook: {
+        url: info.url || "",
+        pending_update_count: info.pending_update_count || 0,
+        last_error_date: info.last_error_date || null,
+        last_error_message: info.last_error_message || null,
+        allowed_updates: info.allowed_updates || []
+      },
+      menu_button: menu || null
+    });
+  } catch (error) {
+    console.error("GRAM PAY Telegram status error", String(error?.message || "unknown"));
+    return json({ ok: false, error: "telegram_status_unavailable" }, 502);
+  }
+}
+
+async function adminConfigureTelegram(request, env) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
+    return json({ ok: false, error: "telegram_secrets_missing" }, 503);
+  }
+  const appUrl = new URL("/", request.url).toString();
+  const webhookUrl = new URL("/api/v1/webhooks/telegram", request.url).toString();
+  try {
+    const bot = await telegramApi(env, "getMe");
+    if (String(bot.username || "").toLowerCase() !== "grammpayrbot") {
+      return json({ ok: false, error: "telegram_bot_username_mismatch", bot_username: bot.username || null }, 409);
+    }
+    await telegramApi(env, "setWebhook", {
+      url: webhookUrl,
+      secret_token: env.TELEGRAM_WEBHOOK_SECRET,
+      allowed_updates: ["message", "callback_query", "my_chat_member"],
+      drop_pending_updates: false
+    });
+    await telegramApi(env, "setChatMenuButton", {
+      menu_button: {
+        type: "web_app",
+        text: "GRAM PAY",
+        web_app: { url: appUrl }
+      }
+    });
+    await telegramApi(env, "setMyCommands", {
+      commands: [
+        { command: "start", description: "Open GRAM PAY" },
+        { command: "help", description: "GRAM PAY help" }
+      ]
+    });
+    const info = await telegramApi(env, "getWebhookInfo");
+    return json({
+      ok: true,
+      bot_username: bot.username,
+      webhook_url: info.url || webhookUrl,
+      pending_update_count: info.pending_update_count || 0,
+      menu_button_configured: true,
+      commands_configured: true
+    });
+  } catch (error) {
+    console.error("GRAM PAY Telegram setup error", String(error?.message || "unknown"));
+    return json({ ok: false, error: "telegram_setup_failed" }, 502);
+  }
+}
 async function adminOverview(env) {
   const counts = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM merchants").first(),
@@ -238,6 +332,12 @@ async function route(request, env) {
       "FROM audit_logs ORDER BY created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, audit_logs: result.results || [] });
+  }
+  if (method === "GET" && path === "/api/v1/admin/telegram/webhook") {
+    return await adminTelegramWebhookStatus(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/admin/telegram/webhook") {
+    return await adminConfigureTelegram(request, env);
   }
   if (method === "POST" && path === "/api/v1/webhooks/telegram") {
     try { return await telegramWebhook(request, env); }
