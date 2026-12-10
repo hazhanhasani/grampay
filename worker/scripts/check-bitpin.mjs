@@ -80,13 +80,45 @@ try {
   assert.equal(privateRequests.length, 2);
   assert.equal(JSON.stringify(privateStatus).includes("999999"), false);
 
+  const privateFallbackRequests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    privateFallbackRequests.push({ url: target, options });
+    if (target.startsWith("https://api.bitpin.org/")) throw new Error("primary host unavailable");
+    if (target.endsWith("/api/v1/mkt/markets/")) {
+      return new Response(JSON.stringify([{ symbol: "OTHER_IRT", tradable: true }]), {
+        status: 200, headers: { "content-type": "application/json" }
+      });
+    }
+    if (target.endsWith("/api/v1/usr/authenticate/")) {
+      return new Response(JSON.stringify({ access: "fallback-access-token" }), {
+        status: 200, headers: { "content-type": "application/json" }
+      });
+    }
+    if (target.endsWith("/api/v1/wlt/wallets/")) {
+      assert.equal(options.headers.Authorization, "Bearer fallback-access-token");
+      return new Response(JSON.stringify([]), {
+        status: 200, headers: { "content-type": "application/json" }
+      });
+    }
+    throw new Error("Unexpected private fallback URL");
+  };
+  const privateFallbackStatus = await testBitpinPrivateConnection({
+    BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret"
+  });
+  assert.equal(privateFallbackStatus.authenticated, true);
+  assert.equal(privateFallbackStatus.api_base, "https://api.bitpin.ir");
+  assert.equal(privateFallbackStatus.wallet_count, 0);
+  assert.equal(privateFallbackRequests.filter(item => item.url.endsWith("/api/v1/usr/authenticate/")).length, 1);
+  assert.equal(privateFallbackRequests.some(item => item.url.startsWith("https://api.bitpin.org/")), true);
+
   await assert.rejects(() => testBitpinPrivateConnection({}), /bitpin_credentials_missing/);
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: "IP not allowed" }), {
     status: 403, headers: { "content-type": "application/json" }
   });
   await assert.rejects(() => testBitpinPrivateConnection({
     BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret"
-  }), /bitpin_auth_http_403/);
+  }, "https://api.bitpin.org"), /bitpin_auth_http_403/);
 
   globalThis.fetch = async () => new Response(JSON.stringify([
     { symbol: "GRAM_IRT", tradable: false, suspended: true }
