@@ -5,7 +5,95 @@ import { getGramMarketQuote, bitpinCredentialStatus } from "./bitpin.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
-const INIT_MAX_AGE = 5 * 60;
+const INIT_MAX_AGE = 24 * 60 * 60;
+
+
+const INTEGRATION_CONFIG_SETTING_KEY = "integration_config_v1";
+const INTEGRATION_SECRET_FIELDS = ["BLUPAL_API_KEY","BANK_API_TOKEN","ZIBAL_ACCESS_TOKEN","BITPIN_API_KEY","BITPIN_SECRET_KEY","TON_TREASURY_PRIVATE_KEY","TELEGRAM_BOT_TOKEN"];
+const INTEGRATION_PLAIN_FIELDS = ["BANK_PROVIDER","BANK_API_BASE","BANK_ACCOUNT_ID","ZIBAL_ACCOUNT_NUMBER","BITPIN_API_BASE","BITPIN_MARKET_SYMBOL","TON_TREASURY_ADDRESS","TON_RPC_URL","BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"];
+const INTEGRATION_BOOLEAN_FIELDS = new Set(["BLUPAL_LIVE_PAYMENTS_ENABLED","LIVE_OPERATIONS_ENABLED","BITPIN_LIVE_TRADING_ENABLED","TON_LIVE_PAYOUTS_ENABLED"]);
+function integrationBase64Encode(bytes){let binary="";for(let i=0;i<bytes.length;i+=1)binary+=String.fromCharCode(bytes[i]);return btoa(binary);}
+function integrationBase64Decode(value){const binary=atob(String(value||""));return Uint8Array.from(binary,character=>character.charCodeAt(0));}
+async function integrationConfigCryptoKey(env,usages){
+ const secret=String(env.APP_CONFIG_ENCRYPTION_KEY||env.TELEGRAM_WEBHOOK_SECRET||"").trim();
+ if(secret.length<16)throw new Error("integration_config_encryption_key_unavailable");
+ const material=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(secret));
+ return crypto.subtle.importKey("raw",material,{name:"AES-GCM"},false,usages);
+}
+async function readStoredIntegrationConfig(env){
+ const row=await env.DB.prepare("SELECT setting_value FROM system_settings WHERE setting_key=? LIMIT 1").bind(INTEGRATION_CONFIG_SETTING_KEY).first();
+ if(!row)return {};
+ const envelope=JSON.parse(row.setting_value);
+ if(!envelope||envelope.version!==1||!envelope.iv||!envelope.ciphertext)throw new Error("integration_config_invalid_envelope");
+ const key=await integrationConfigCryptoKey(env,["decrypt"]);
+ const clear=await crypto.subtle.decrypt({name:"AES-GCM",iv:integrationBase64Decode(envelope.iv)},key,integrationBase64Decode(envelope.ciphertext));
+ const config=JSON.parse(new TextDecoder().decode(clear));
+ if(!config||typeof config!=="object"||Array.isArray(config))throw new Error("integration_config_invalid_payload");
+ return config;
+}
+async function writeStoredIntegrationConfig(env,config){
+ const key=await integrationConfigCryptoKey(env,["encrypt"]),iv=crypto.getRandomValues(new Uint8Array(12));
+ const encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(JSON.stringify(config)));
+ const now=new Date().toISOString();
+ const envelope=JSON.stringify({version:1,iv:integrationBase64Encode(iv),ciphertext:integrationBase64Encode(new Uint8Array(encrypted))});
+ await env.DB.prepare("INSERT INTO system_settings(setting_key,setting_value,updated_at) VALUES(?,?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(INTEGRATION_CONFIG_SETTING_KEY,envelope,now).run();
+}
+async function withRuntimeIntegrationConfig(env){return Object.assign({},env,await readStoredIntegrationConfig(env));}
+function integrationConfigSnapshot(env){
+ const config={};for(const field of INTEGRATION_PLAIN_FIELDS)config[field]=INTEGRATION_BOOLEAN_FIELDS.has(field)?String(env[field]||"").toLowerCase()==="true":String(env[field]||"");
+ const secrets={};for(const field of INTEGRATION_SECRET_FIELDS)secrets[field]=Boolean(String(env[field]||"").trim());
+ return {config,secrets};
+}
+async function adminGetIntegrationConfig(request,env){
+ const auth=await adminOnly(request,env);if(auth.response)return auth.response;
+ return json({ok:true,...integrationConfigSnapshot(env)});
+}
+async function adminSaveIntegrationConfig(request,env){
+ const auth=await adminOnly(request,env);if(auth.response)return auth.response;
+ let body;try{body=await request.json();}catch{return json({ok:false,error:"invalid_json"},400);}
+ const values=body&&body.values&&typeof body.values==="object"&&!Array.isArray(body.values)?body.values:body;
+ if(!values||typeof values!=="object"||Array.isArray(values))return json({ok:false,error:"invalid_integration_config"},400);
+ let next;try{next=await readStoredIntegrationConfig(env);}catch{return json({ok:false,error:"integration_config_decryption_failed"},503);}
+ const updatedFields=[];
+ for(const field of INTEGRATION_PLAIN_FIELDS){
+  if(!Object.prototype.hasOwnProperty.call(values,field))continue;
+  const raw=values[field];
+  if(INTEGRATION_BOOLEAN_FIELDS.has(field)){
+   if(![true,false,"true","false",1,0,"1","0"].includes(raw))return json({ok:false,error:"invalid_boolean_setting",field},400);
+   next[field]=raw===true||raw===1||raw==="1"||raw==="true"?"true":"false";
+  }else{
+   if(raw!==null&&typeof raw!=="string"&&typeof raw!=="number")return json({ok:false,error:"invalid_setting_value",field},400);
+   const value=String(raw??"").trim();if(value.length>1000)return json({ok:false,error:"setting_value_too_long",field},400);
+   if(!value)delete next[field];else next[field]=value;
+  }
+  updatedFields.push(field);
+ }
+ for(const field of INTEGRATION_SECRET_FIELDS){
+  if(!Object.prototype.hasOwnProperty.call(values,field))continue;
+  const value=String(values[field]??"").trim();if(!value)continue;
+  if(value.length>4096)return json({ok:false,error:"secret_value_too_long",field},400);
+  if(field==="TELEGRAM_BOT_TOKEN"&&!/^\\d{5,}:[A-Za-z0-9_-]{20,}$/.test(value))return json({ok:false,error:"invalid_telegram_bot_token"},400);
+  if(field==="BLUPAL_API_KEY"&&!(value.startsWith("blu_live_")||value.startsWith("blu_test_")))return json({ok:false,error:"invalid_blupal_api_key"},400);
+  next[field]=value;updatedFields.push(field);
+ }
+ const clearSecrets=Array.isArray(body.clear_secrets)?body.clear_secrets:[];
+ for(const field of clearSecrets){if(!INTEGRATION_SECRET_FIELDS.includes(field))continue;next[field]=null;updatedFields.push(field);}
+ if(next.BANK_PROVIDER&&!["zibal","custom"].includes(String(next.BANK_PROVIDER).toLowerCase()))return json({ok:false,error:"invalid_bank_provider"},400);
+ for(const field of ["BANK_API_BASE","TON_RPC_URL"]){
+  if(!next[field])continue;let parsed;try{parsed=new URL(next[field]);}catch{return json({ok:false,error:"invalid_https_url",field},400);}
+  if(parsed.protocol!=="https:")return json({ok:false,error:"invalid_https_url",field},400);
+ }
+ if(next.BITPIN_API_BASE){
+  let parsed;try{parsed=new URL(next.BITPIN_API_BASE);}catch{return json({ok:false,error:"bitpin_invalid_api_base"},400);}
+  if(parsed.protocol!=="https:"||!["api.bitpin.org","api.bitpin.ir","api.bitpin.market"].includes(parsed.hostname))return json({ok:false,error:"bitpin_invalid_api_base"},400);
+ }
+ if(next.BITPIN_MARKET_SYMBOL&&!/^[A-Z0-9]+_[A-Z0-9]+$/i.test(next.BITPIN_MARKET_SYMBOL))return json({ok:false,error:"invalid_market_symbol"},400);
+ if(next.TON_TREASURY_ADDRESS){try{next.TON_TREASURY_ADDRESS=normalizeTonWalletAddress(next.TON_TREASURY_ADDRESS);}catch(error){return json({ok:false,error:String(error?.message||"invalid_ton_wallet_address")},400);}}
+ try{await writeStoredIntegrationConfig(env,next);}catch{return json({ok:false,error:"integration_config_encryption_unavailable"},503);}
+ const now=new Date().toISOString();
+ await env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),auth.user.id,"integration_config_updated","integration_config","global",JSON.stringify({updated_fields:Array.from(new Set(updatedFields))}),now).run();
+ return json({ok:true,...integrationConfigSnapshot(Object.assign({},env,next))});
+}
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
   status,
@@ -260,8 +348,13 @@ async function adminReviewMerchantApplication(request, env, applicationId, actio
 
 async function telegramLogin(request, env) {
   if (!env.TELEGRAM_BOT_TOKEN) return json({ ok: false, error: "telegram_auth_not_configured" }, 503);
-  const body = await request.json();
-  const tg = await validateInitData(body.initData, env.TELEGRAM_BOT_TOKEN);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const rawInitData = String(body?.initData || "").trim();
+  if (!rawInitData || rawInitData.length > 8192) return json({ ok: false, error: "telegram_init_data_missing" }, 401);
+  let tg;
+  try { tg = await validateInitData(rawInitData, env.TELEGRAM_BOT_TOKEN); }
+  catch { return json({ ok: false, error: "invalid_telegram_init_data" }, 401); }
   const telegramId = String(tg.id);
   const now = new Date().toISOString();
   await env.DB.prepare(
@@ -1002,6 +1095,12 @@ async function route(request, env) {
   if (method === "GET" && path === "/api/v1/admin/integrations") {
     return await adminIntegrations(request, env);
   }
+  if (method === "GET" && path === "/api/v1/admin/integrations/config") {
+    return await adminGetIntegrationConfig(request, env);
+  }
+  if (method === "PUT" && path === "/api/v1/admin/integrations/config") {
+    return await adminSaveIntegrationConfig(request, env);
+  }
   if (method === "GET" && path === "/api/v1/admin/settings") {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
@@ -1089,7 +1188,8 @@ export default {
     if (!originAllowed(request, env)) return json({ ok: false, error: "origin_not_allowed" }, 403, headers);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
     try {
-      const response = await route(request, env);
+      const runtimeEnv = await withRuntimeIntegrationConfig(env);
+      const response = await route(request, runtimeEnv);
       const merged = new Headers(response.headers);
       for (const [key, value] of Object.entries(headers)) merged.set(key, value);
       return new Response(response.body, { status: response.status, headers: merged });

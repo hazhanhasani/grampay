@@ -10,7 +10,7 @@ new Function(inlineScripts[0][1]);
 const requiredPages = [
   "dashboard", "invoices", "settlements", "wallet", "developers", "settings",
   "admin-dashboard", "admin-merchants", "admin-payments",
-  "admin-reconciliation", "admin-settlements", "admin-risk", "admin-audit"
+  "admin-reconciliation", "admin-settlements", "admin-risk", "admin-audit", "admin-integrations"
 ];
 for (const page of requiredPages) {
   if (!APP_HTML.includes('id="page-' + page + '"')) {
@@ -22,6 +22,12 @@ if (!APP_HTML.includes('data-theme="dark"') || !APP_HTML.includes('id="mobileNav
 }
 if (!APP_HTML.includes('id="adminIntegrationsContent"') || !APP_HTML.includes('id="refreshIntegrations"')) {
   throw new Error("Production integration status panel is missing.");
+}
+for (const element of ['id="adminIntegrationForm"','id="cfgBlupalApiKey"','id="cfgBitpinApiKey"','id="cfgTonPrivateKey"','id="cfgTelegramBotToken"']) {
+  if (!APP_HTML.includes(element)) throw new Error("Missing admin integration control: " + element);
+}
+if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
+  throw new Error("Telegram Mini App login recovery is missing.");
 }
 if (APP_HTML.includes("SIMULATION MODE") || APP_HTML.includes("حالت شبیه‌سازی") || APP_HTML.includes("simulation mode")) {
   throw new Error("Stale simulation-mode copy remains in the Mini App.");
