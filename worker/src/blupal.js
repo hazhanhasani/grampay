@@ -64,13 +64,6 @@ async function blupalRequest(env, path, options = {}) {
   return payload;
 }
 
-function safePaymentLink(value) {
-  let url;
-  try { url = new URL(String(value || "")); } catch { return null; }
-  if (url.protocol !== "https:" || url.hostname !== "blupal.top" || !url.pathname.startsWith("/payment/") || url.username || url.password) return null;
-  return url.toString();
-}
-
 export async function createBlupalInvoice(env, amountIrr) {
   if (!Number.isSafeInteger(amountIrr) || amountIrr < MIN_AMOUNT_IRR || amountIrr > MAX_AMOUNT_IRR) {
     throw new BlupalApiError("blupal_amount_out_of_range", 400, false);
@@ -82,15 +75,14 @@ export async function createBlupalInvoice(env, amountIrr) {
   const invoiceId = String(payload.invoice_id ?? "");
   const amount = Number(payload.amount);
   const finalAmount = Number(payload.final_amount);
-  const paymentLink = safePaymentLink(payload.payment_link);
+  const cardNumber = /^\d{16}$/.test(String(payload.card_number || "")) ? String(payload.card_number) : null;
   if (!/^\d{1,20}$/.test(invoiceId) ||
       amount !== amountIrr ||
       !Number.isSafeInteger(finalAmount) ||
       finalAmount < amountIrr ||
       finalAmount > amountIrr + 999 ||
       payload.status !== "PENDING" ||
-      payload.mode !== "live" ||
-      !paymentLink) {
+      payload.mode !== "live") {
     throw new BlupalApiError("blupal_invalid_invoice_create_response", 502, true);
   }
   return {
@@ -98,8 +90,7 @@ export async function createBlupalInvoice(env, amountIrr) {
     amount_irr: amount,
     final_amount_irr: finalAmount,
     status: payload.status,
-    payment_link: paymentLink,
-    card_number: /^\d{16}$/.test(String(payload.card_number || "")) ? String(payload.card_number) : null,
+    card_number: cardNumber,
     mode: payload.mode,
     expires_at: payload.expires_at || null
   };
