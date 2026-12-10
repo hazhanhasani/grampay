@@ -9,3 +9,18 @@ export function classifyTonRpcFailure(code) {
   if (code === "ton_rpc_network_forbidden") return "network_forbidden";
   return "unreachable";
 }
+
+export function classifyFetchFailure(error) {
+  const name = String(error?.name || "").toLowerCase();
+  const message = String(error?.message || "").toLowerCase();
+  const causeCode = String(error?.cause?.code || "").toUpperCase();
+
+  if (name === "timeouterror" || causeCode.includes("TIMEOUT") || message.includes("timed out")) return "timeout";
+  if (message.includes("redirect")) return "redirect_blocked";
+  if (message.includes("abortsig") && message.includes("timeout")) return "timeout_api_unsupported";
+  if (name === "aborterror") return "aborted";
+  if (["ENOTFOUND", "EAI_AGAIN", "EAI_FAIL", "ENODATA"].includes(causeCode)) return "dns_failure";
+  if (causeCode.includes("CERT") || message.includes("tls") || message.includes("certificate")) return "tls_failure";
+  if (["ECONNRESET", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(causeCode)) return "connection_failure";
+  return "fetch_failed";
+}
