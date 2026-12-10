@@ -7,7 +7,7 @@
 - BluPal's hosted payment URL is discarded. Customers remain on the GRAM PAY-branded checkout page and see only GRAM PAY payment instructions.
 - Provider callbacks are untrusted notifications. The Worker re-queries the provider invoice and checks Live mode, PAID status, original/final amount and transaction ID before recording a verified fiat payment.
 - A verified fiat payment is not the same as a completed GRAM transfer. On-chain credit/payout status must be tracked separately.
-- TON deposit monitoring and automated withdrawal signing remain disabled until the GRAM Jetton master, treasury model, confirmation rules, signing policy and operational limits are configured and independently verified.
+- TON deposit monitoring and automated withdrawal signing remain disabled. The operator sends GRAM manually from an external wallet and records the transaction hash in the admin panel; the Worker never signs or broadcasts the transfer.
 - No simulated invoice, payment, exchange order, deposit or payout is fabricated.
 - A timeout during invoice creation is treated as an unknown outcome; the local invoice is placed under review and is not blindly re-created because BluPal's create endpoint does not document an idempotency key.
 - Telegram login requires `TELEGRAM_BOT_TOKEN`; webhook registration also requires `TELEGRAM_WEBHOOK_SECRET`.
@@ -46,6 +46,8 @@
 - Accept only mainnet TON friendly addresses with valid CRC16 checksum or raw workchain-0 addresses; reject testnet and unsupported workchains.
 - Optional Memo/Comment is bounded and rejects control characters. It is stored separately from the address.
 - New/reactivated wallets start pending and require administrator review before use.
+- Each invoice snapshots the currently verified destination address and optional Memo/Comment.
+- After BluPal confirms the fiat payment, the operator sends GRAM manually and records the TON transaction hash. Only an admin session can mark the invoice completed.
 - A registered address is not proof of ownership and does not itself trigger a transfer.
 
 ## Financial data rules
