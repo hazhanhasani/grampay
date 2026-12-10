@@ -1904,19 +1904,15 @@ async function route(request, env) {
 
 export default {
   async scheduled(controller, env, ctx) {
-    const tasks = withRuntimeIntegrationConfig(env).then(runtimeEnv =>
-      Promise.allSettled([
-        processWebhookDeliveries(runtimeEnv),
-        processPendingBluPalInvoices(runtimeEnv)
-      ])
-    ).then(results => {
+    const tasks = Promise.allSettled([
+      processWebhookDeliveries(env),
+      withRuntimeIntegrationConfig(env).then(runtimeEnv => processPendingBluPalInvoices(runtimeEnv))
+    ]).then(results => {
       for (const result of results) {
         if (result.status === "rejected") {
           console.error("GRAM_PAY_SCHEDULED_TASK_FAILED", String(result.reason?.message || "unknown").slice(0, 120));
         }
       }
-    }).catch(error => {
-      console.error("GRAM_PAY_SCHEDULED_CONFIG_FAILED", String(error?.message || "unknown").slice(0, 120));
     });
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(tasks);
     else await tasks;
