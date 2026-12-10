@@ -29,6 +29,9 @@ Register this callback/webhook URL in the provider API Key settings:
 
 This endpoint is a server-to-server payment notification receiver, not a customer redirect/return URL. The customer stays on the GRAM PAY page and can refresh the payment status there.
 
+## Read-only connection check
+The admin connection test never creates an invoice. It uses the latest local BluPal invoice when available; otherwise, an administrator can save the ID of an existing live invoice in the `BLUPAL_TEST_INVOICE_ID` field on the Integrations settings page. The Worker performs only `GET /v1/invoices/{invoice_id}` and verifies the returned mode is `live`. The reference ID is used only for the read-only API check; no customer checkout is opened.
+
 ## Webhook verification
 BluPal's published guide does not document a webhook signature or secret header. Therefore:
 - The webhook body is only a notification and is never trusted as payment proof.
