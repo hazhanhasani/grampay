@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { APP_HTML } from "../src/ui.js";
+
+const index = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
+const bitpin = await readFile(new URL("../src/bitpin.js", import.meta.url), "utf8");
+const migration = await readFile(new URL("../../cloudflare/migrations/0005_api_keys_and_webhook_delivery.sql", import.meta.url), "utf8");
+const wrangler = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
+const docs = await readFile(new URL("../../docs/API.md", import.meta.url), "utf8");
+
+for (const route of [
+  'path === "/api/v1/merchant/api-keys"',
+  'path === "/api/v1/merchant/webhooks"',
+  '"/api/v1/merchant/invoices"',
+  '"/api/v1/merchant/wallets"'
+]) assert.ok(index.includes(route), "Missing merchant API route: " + route);
+
+for (const scope of ["invoices:read", "invoices:create", "wallets:read", "wallets:write"]) {
+  assert.ok(index.includes(scope), "Missing API scope: " + scope);
+  assert.ok(docs.includes(scope), "Missing documented API scope: " + scope);
+}
+assert.ok(index.includes("gp_live_") && index.includes("invalid_or_expired_api_key"));
+assert.ok(index.includes("created_by_user_id") && index.includes("expires_at"));
+assert.ok(index.includes("interactive_session_required"), "API keys must not manage or rotate other keys.");
+assert.ok(index.includes("merchant_owner_permission_required"), "API and webhook management must require owner/admin.");
+assert.ok(index.includes("api_key_scope_forbidden"), "API key scopes must be enforced.");
+
+for (const event of ["invoice.created", "invoice.payment_confirmed", "invoice.payment_review", "invoice.expired"]) {
+  assert.ok(index.includes(event), "Missing webhook event: " + event);
+  assert.ok(docs.includes(event), "Missing documented webhook event: " + event);
+}
+assert.ok(index.includes("X-GRAM-PAY-Signature"));
+assert.ok(index.includes("HMAC") || index.includes("hmac("));
+assert.ok(index.includes("timestamp + \".\" + body"));
+assert.ok(index.includes("async function processWebhookDeliveries"));
+assert.ok(index.includes("async scheduled(controller, env, ctx)"));
+assert.ok(wrangler.includes('crons = ["* * * * *"]'), "Webhook delivery Cron Trigger is missing.");
+
+for (const column of ["created_by_user_id", "expires_at", "secret_ciphertext", "delivered_at", "last_error"]) {
+  assert.ok(migration.includes(column), "Migration is missing " + column);
+}
+assert.ok(migration.includes("idx_webhook_deliveries_due"));
+assert.ok(index.includes("queueMerchantWebhookEvent(env, context.merchant.merchant_id, \"invoice.created\""));
+assert.ok(index.includes("queueMerchantWebhookEvent(env, invoice.merchant_id"));
+
+assert.ok(index.includes("can_create_invoices"));
+assert.ok(index.includes("blupal_invoice_creation_not_ready"));
+assert.ok(!index.includes("testBitpinPrivateConnection"));
+assert.ok(!bitpin.includes("BITPIN_API_KEY"));
+assert.ok(!bitpin.includes("BITPIN_SECRET_KEY"));
+assert.ok(!bitpin.includes("/api/v1/usr/authenticate/"));
+assert.ok(!bitpin.includes("/api/v1/wlt/wallets/"));
+assert.ok(index.includes('["BITPIN_API_KEY","BITPIN_SECRET_KEY","BITPIN_LIVE_TRADING_ENABLED"]'), "Legacy private Bitpin settings must be removed from encrypted configuration.");
+
+for (const command of ["/start", "/help", "/status", "/invoice", "/wallet", "/api"]) {
+  assert.ok(index.includes(command), "Missing Telegram bot command: " + command);
+}
+assert.ok(index.includes("setMyCommands"));
+assert.ok(APP_HTML.includes('id="apiKeyForm"'));
+assert.ok(APP_HTML.includes('id="webhookForm"'));
+assert.ok(APP_HTML.includes("applyRequestedPage"));
+assert.ok(APP_HTML.includes("api/v1/merchant/api-keys"));
+assert.ok(APP_HTML.includes("api/v1/merchant/webhooks"));
+assert.ok(!APP_HTML.includes("cfgBitpinApiKey"));
+assert.ok(!APP_HTML.includes("cfgBitpinSecretKey"));
+assert.ok(!APP_HTML.includes("bitpin_auth_http"));
+console.log("GRAM PAY merchant API, webhook, Telegram and market-only checks passed.");
