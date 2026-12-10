@@ -5,6 +5,8 @@ import { APP_HTML } from "../src/ui.js";
 const index = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
 const bitpin = await readFile(new URL("../src/bitpin.js", import.meta.url), "utf8");
 const migration = await readFile(new URL("../../cloudflare/migrations/0005_api_keys_and_webhook_delivery.sql", import.meta.url), "utf8");
+const payoutMigration = await readFile(new URL("../../cloudflare/migrations/0006_manual_gram_payouts.sql", import.meta.url), "utf8");
+const checkout = await readFile(new URL("../src/checkout.js", import.meta.url), "utf8");
 const wrangler = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
 const docs = await readFile(new URL("../../docs/API.md", import.meta.url), "utf8");
 
@@ -42,6 +44,26 @@ for (const column of ["created_by_user_id", "expires_at", "secret_ciphertext", "
 assert.ok(migration.includes("idx_webhook_deliveries_due"));
 assert.ok(index.includes('queueMerchantWebhookEvent(env, context.merchant.merchant_id, "invoice.created"'));
 assert.ok(index.includes("queueMerchantWebhookEvent(env, invoice.merchant_id"));
+
+assert.ok(index.includes("async function adminManualGramPayout"));
+assert.ok(index.includes("manual-payout"));
+assert.ok(index.includes("verified_wallet_required"), "Invoices must require a verified destination wallet.");
+assert.ok(index.includes("payout_wallet_address") && index.includes("payout_wallet_memo"));
+assert.ok(index.includes("INSERT INTO manual_payouts"));
+assert.ok(index.includes("manual_gram_payout_confirmed"));
+assert.ok(index.includes('"invoice.gram_sent"'));
+assert.ok(index.includes("status='bank_confirmed'"), "Manual transfer must require a verified fiat payment.");
+for (const column of ["payout_wallet_id", "payout_wallet_address", "payout_wallet_memo"]) {
+  assert.ok(payoutMigration.includes(column), "Manual payout migration is missing " + column);
+}
+assert.ok(payoutMigration.includes("CREATE TABLE manual_payouts"));
+assert.ok(payoutMigration.includes("tx_hash TEXT NOT NULL UNIQUE"));
+assert.ok(APP_HTML.includes('id="webhookEventGramSent"'));
+assert.ok(APP_HTML.includes("data-manual-payout"));
+assert.ok(APP_HTML.includes("/api/v1/admin/invoices/"));
+assert.ok(checkout.includes("manual transfer by the operator"));
+assert.ok(checkout.includes("gram_delivery_status"));
+
 
 assert.ok(index.includes("can_create_invoices"));
 assert.ok(index.includes("blupal_invoice_creation_not_ready"));
