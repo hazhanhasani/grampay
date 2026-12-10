@@ -40,6 +40,10 @@ assert.ok(index.includes("withRuntimeIntegrationConfig(env).then(runtimeEnv => p
 assert.ok(index.includes("async scheduled(controller, env, ctx)"));
 assert.ok(index.includes('request.headers.get("Idempotency-Key")'));
 assert.ok(index.includes("idempotency_key_reused_with_different_request"), "Reusing an idempotency key with changed invoice parameters must be rejected.");
+assert.ok(index.includes("error.providerInvoiceId"), "Malformed BluPal create responses must retain a valid provider invoice ID for read-only recovery.");
+assert.ok(index.includes("responseCardNumber"), "A validated destination card can be recovered only after a fresh Live status check.");
+assert.ok(index.includes('String(invoice.payment_provider_error || "").startsWith("blupal_invalid_invoice_create_response")'));
+assert.ok(index.includes("status IN ('waiting_for_bank','under_review')"), "Scheduled reconciliation must retry provider-linked review invoices.");
 assert.ok(index.includes("Number(existing.amount_toman) !== amountToman"), "Idempotency retries must match the original amount.");
 assert.ok(index.includes("const raced = await env.DB.prepare"), "Concurrent duplicate invoice requests must return the original invoice.");
 assert.ok(index.includes("const racedExternal = await env.DB.prepare"), "Concurrent duplicate order IDs must return a conflict.");
