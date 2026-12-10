@@ -1456,12 +1456,13 @@ async function adminManualGramPayout(request, env, invoiceId) {
         "INSERT INTO manual_payouts(id,invoice_id,merchant_id,wallet_id,wallet_address,wallet_memo,gram_amount_nano,tx_hash,admin_user_id,notes,created_at) " +
         "SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed')"
       ).bind(payoutId,invoice.id,invoice.merchant_id,invoice.payout_wallet_id,invoice.payout_wallet_address,invoice.payout_wallet_memo,invoice.gram_amount_nano,txHash,auth.user.id,notes || null,now,invoice.id),
-      env.DB.prepare("UPDATE invoices SET status='completed',updated_at=? WHERE id=? AND status='bank_confirmed'")
-        .bind(now,invoice.id),
+      env.DB.prepare("UPDATE invoices SET status='completed',updated_at=? WHERE id=? AND status='bank_confirmed' AND EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)")
+        .bind(now,invoice.id,invoice.id),
       env.DB.prepare(
-        "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+        "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) " +
+        "SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)"
       ).bind(crypto.randomUUID(),auth.user.id,"manual_gram_payout_confirmed","invoice",invoice.id,
-        JSON.stringify({ merchant_id: invoice.merchant_id, gram_amount_nano: invoice.gram_amount_nano, wallet_id: invoice.payout_wallet_id, tx_hash: txHash, notes: notes || null }),now)
+        JSON.stringify({ merchant_id: invoice.merchant_id, gram_amount_nano: invoice.gram_amount_nano, wallet_id: invoice.payout_wallet_id, tx_hash: txHash, notes: notes || null }),now,invoice.id)
     ]);
   } catch (error) {
     const code = String(error?.message || "");
@@ -1471,15 +1472,19 @@ async function adminManualGramPayout(request, env, invoiceId) {
   const saved = await env.DB.prepare("SELECT tx_hash,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
     .bind(invoiceId).first();
   if (!saved) return json({ ok: false, error: "manual_payout_record_failed" }, 500);
-  await queueMerchantWebhookEvent(env, invoice.merchant_id, "invoice.gram_sent", {
-    invoice_id: invoice.id,
-    gram_amount_nano: invoice.gram_amount_nano,
-    wallet_address: invoice.payout_wallet_address,
-    memo: invoice.payout_wallet_memo || null,
-    tx_hash: saved.tx_hash,
-    confirmed_at: saved.created_at,
-    transfer_mode: "manual"
-  });
+  try {
+    await queueMerchantWebhookEvent(env, invoice.merchant_id, "invoice.gram_sent", {
+      invoice_id: invoice.id,
+      gram_amount_nano: invoice.gram_amount_nano,
+      wallet_address: invoice.payout_wallet_address,
+      memo: invoice.payout_wallet_memo || null,
+      tx_hash: saved.tx_hash,
+      confirmed_at: saved.created_at,
+      transfer_mode: "manual"
+    });
+  } catch (error) {
+    console.warn("GRAM_PAY_MANUAL_PAYOUT_WEBHOOK_QUEUE_FAILED", String(error?.message || "unknown").slice(0, 100));
+  }
   return json({ ok: true, payout: saved, invoice_status: "completed", transfer_mode: "manual" }, 201);
 }
 
