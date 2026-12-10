@@ -1,6 +1,6 @@
 # GRAM PAY API
 
-All routes return JSON unless the route serves the Mini App. The Worker runs in production-setup mode: BluPal invoice creation can be enabled independently, while automated TON deposit monitoring and withdrawals remain disabled until their dedicated on-chain adapters and signer are configured.
+All routes return JSON unless the route serves the Mini App. The operating mode is derived from the actual configuration. Live fiat collection uses BluPal; Bitpin is a public GRAM/IRT price source only; GRAM transfers to merchants are performed manually by an administrator after provider-side payment verification.
 
 ## Public and authentication routes
 
@@ -67,6 +67,7 @@ Wallet addresses are validated as mainnet TON addresses. Memo/Comment is optiona
 | Method | Path | Access | Purpose |
 |---|---|---|---|
 | GET | `/api/v1/merchant/invoices` | Merchant session or `invoices:read` key | List invoices and current invoice-creation availability |
+| GET | `/api/v1/merchant/invoices/{id}` | Merchant session or `invoices:read` key | Retrieve one invoice and its GRAM PAY checkout URL |
 | POST | `/api/v1/merchant/invoices` | Owner/admin/finance session or `invoices:create` key | Create a BluPal collection invoice and GRAM PAY checkout token |
 | POST | `/api/v1/merchant/invoices/{id}/refresh` | Merchant session or `invoices:read` key | Re-query provider status |
 
@@ -80,9 +81,9 @@ Create request:
 }
 ```
 
-The request amount is integer Toman and is converted to Rial for BluPal. GRAM PAY snapshots the public Bitpin market price and the merchant’s currently verified default TON destination wallet when the invoice is created. The wallet address and optional Memo/Comment are copied onto the invoice so later wallet edits cannot silently redirect an existing payout. Invoice creation is blocked until the merchant has a verified destination wallet. Bitpin is used only as a public price source; no Bitpin private API credentials, account access, orders, deposits or withdrawals are used.
+The request amount is integer Toman and is converted to Rial for BluPal. Send an `Idempotency-Key` HTTP header for safe retries; `idempotency_key` in the JSON body is also supported. `order_id` is accepted as an alias for `external_id` and is used as the idempotency key if no explicit key is supplied. The response includes a `checkout_url` on the GRAM PAY domain. GRAM PAY snapshots the public Bitpin market price and the merchant’s currently verified default TON destination wallet when the invoice is created. The wallet address and optional Memo/Comment are copied onto the invoice so later wallet edits cannot silently redirect an existing payout. Invoice creation is blocked until the merchant has a verified destination wallet. Bitpin is used only as a public price source; no Bitpin private API credentials, account access, orders, deposits or withdrawals are used.
 
-Live invoice creation requires a valid BluPal Live API key and the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch. It does not depend on Bitpin private trading or a TON payout adapter. The provider-hosted payment link is discarded. Customers see only GRAM PAY branding, the exact payment amount and the payment destination on the GRAM PAY checkout page.
+Live invoice creation requires a valid BluPal Live API key, the explicit `BLUPAL_LIVE_PAYMENTS_ENABLED` switch, a valid Bitpin public market configuration, and a verified merchant destination wallet. It does not depend on a direct bank adapter, Bitpin private trading, a TON treasury private key, or automated TON signing. The provider-hosted payment link is discarded. Customers see only GRAM PAY branding, the exact payment amount and the payment destination on the GRAM PAY checkout page.
 
 BluPal callbacks are notifications, not proof of payment. The Worker fetches the provider invoice directly and checks live mode, PAID status, original/final amount and provider transaction ID. A payment confirmed after the locked GRAM quote expires is moved to review. A `bank_confirmed` invoice means the fiat payment was verified; it does not mean GRAM has already been transferred on-chain. The platform operator sends GRAM manually to the invoice’s snapshotted wallet, then records the TON transaction hash through the admin-only manual payout endpoint. Only then does the invoice become `completed`.
 
@@ -119,7 +120,7 @@ Signature input:
 HMAC_SHA256(webhook_secret, timestamp + "." + raw_request_body)
 ```
 
-Consumers must verify the signature against the exact raw request body, enforce a short timestamp tolerance, and deduplicate by `X-GRAM-PAY-Delivery`. Deliveries are attempted by a one-minute scheduled Worker, retried with exponential backoff, and stopped after eight attempts. Only public HTTPS hostnames are accepted; redirects, IP-literal hosts, localhost and local/internal suffixes are rejected.
+Consumers must verify the signature against the exact raw request body, enforce a short timestamp tolerance, and deduplicate by `X-GRAM-PAY-Delivery`. Deliveries are attempted by a one-minute scheduled Worker, retried with exponential backoff, and stopped after eight attempts. The same schedule also polls pending BluPal invoices, rechecks their provider status, and reconciles verified payment callbacks if a webhook is delayed or missed. Only public HTTPS hostnames are accepted; redirects, IP-literal hosts, localhost and local/internal suffixes are rejected.
 
 ## Admin routes
 
@@ -142,7 +143,7 @@ All admin routes require a Telegram-authenticated session whose role is `admin`.
 | GET | `/api/v1/admin/settlements` | Settlement batch directory |
 | GET | `/api/v1/admin/audit-logs` | Audit event feed |
 
-The Bitpin test reads only the public GRAM/IRT market. BluPal testing is read-only and requires an existing invoice ID if no local invoice is available. TON RPC testing reads the mainnet masterchain block only; it does not sign or broadcast transactions.
+The Bitpin test reads only the public GRAM/IRT market. BluPal testing is read-only: it checks an existing invoice ID when configured or locally available; otherwise it probes a non-existent invoice ID and expects `not_found` without creating a payment. TON RPC testing reads the mainnet masterchain block only and is optional for manual settlement; it does not sign or broadcast transactions.
 
 ## Telegram authentication
 
@@ -158,8 +159,8 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields and rej
 
 - Bitpin is public-market-data-only.
 - BluPal can create live collection invoices after its Live key and explicit invoice switch are enabled.
-- Bank statement ingestion and automated bank matching are not enabled.
-- TON on-chain deposit monitoring and automated withdrawal signing are not enabled. The operator performs GRAM transfers manually; the admin endpoint records the resulting TON transaction hash. The Worker does not sign or broadcast the transfer.
+- Fiat payment confirmation is obtained by re-querying the BluPal invoice API; a separate bank-statement adapter is not required for this payment flow.
+- TON deposits and withdrawals are handled manually outside GRAM PAY. The admin endpoint records the resulting TON transaction hash after the operator has sent GRAM. The Worker does not sign or broadcast the transfer.
 - No Bitpin private API key or secret is required or used.
 - The provider's payment webhook never changes invoice state by itself; the Worker performs a server-side invoice status lookup first.
 - Admin access requires the numeric Telegram user ID to be configured in the Worker secret `ADMIN_TELEGRAM_IDS`.
