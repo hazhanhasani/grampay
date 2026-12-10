@@ -1031,6 +1031,8 @@ async function adminTestIntegration(request, env) {
       });
     }
     const code = String(privateError?.message || "bitpin_private_api_unavailable").slice(0, 100);
+    console.warn("GRAM_PAY_BITPIN_PRIVATE_UNAVAILABLE", code);
+    if (marketError) console.warn("GRAM_PAY_BITPIN_MARKET_UNAVAILABLE", String(marketError?.message || "bitpin_market_unavailable").slice(0, 100));
     const status = code === "bitpin_credentials_missing" ? "credentials_missing"
       : /http_(401|403)/.test(code) ? "authentication_failed"
       : /http_429/.test(code) ? "rate_limited" : "unreachable";
@@ -1060,6 +1062,7 @@ async function adminTestIntegration(request, env) {
       });
     } catch (error) {
       const code = String(error?.message || "ton_rpc_unavailable").slice(0, 100);
+      console.warn("GRAM_PAY_TON_RPC_UNAVAILABLE", code);
       const status = classifyTonRpcFailure(code);
       const httpStatus = status === "not_configured" ? 409 : status === "authentication_failed" ? 401 : status === "rate_limited" ? 429 : status === "network_forbidden" ? 403 : 502;
       return json({ ok: false, provider, status, error: code, wallet_address_status: walletAddressStatus }, httpStatus);
@@ -1167,6 +1170,7 @@ async function route(request, env) {
       return json({ ok: true, quote }, 200, { "cache-control": "public, max-age=5, stale-while-revalidate=5" });
     } catch (error) {
       const reason = String(error?.message || "bitpin_market_unavailable").slice(0, 100);
+      console.warn("GRAM_PAY_PUBLIC_MARKET_UNAVAILABLE", reason);
       return json({ ok: false, error: reason, source: "bitpin" }, 503);
     }
   }

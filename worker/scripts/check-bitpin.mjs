@@ -113,6 +113,12 @@ try {
   assert.equal(privateFallbackRequests.some(item => item.url.startsWith("https://api.bitpin.org/")), true);
 
   await assert.rejects(() => testBitpinPrivateConnection({}), /bitpin_credentials_missing/);
+
+  globalThis.fetch = async () => { throw Object.assign(new Error("socket hang up"), { cause: { code: "ECONNRESET" } }); };
+  await assert.rejects(() => testBitpinPrivateConnection({
+    BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret"
+  }), /bitpin_network_unavailable:connection_failure/);
+
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: "IP not allowed" }), {
     status: 403, headers: { "content-type": "application/json" }
   });

@@ -1,7 +1,11 @@
 name = "gram-pay-api"
 main = "src/index.js"
 compatibility_date = "2026-12-10"
+compatibility_flags = ["fetch_redirect_error"]
 workers_dev = true
+
+[placement]
+region = "aws:us-east-1"
 
 [observability]
 enabled = true
