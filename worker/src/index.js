@@ -546,7 +546,7 @@ function safeWalletView(row) {
   };
 }
 async function merchantWalletList(request, env) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "wallets:read");
   if (context.response) return context.response;
   const result = await env.DB.prepare(
     "SELECT id,address,label,memo,is_default,status,verified_at,created_at FROM merchant_wallets " +
@@ -555,9 +555,9 @@ async function merchantWalletList(request, env) {
   return json({ ok: true, wallets: (result.results || []).map(safeWalletView) });
 }
 async function createMerchantWallet(request, env) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "wallets:write");
   if (context.response) return context.response;
-  if (!["owner", "admin"].includes(context.merchant.member_role)) {
+  if (!context.apiKey && !["owner", "admin"].includes(context.merchant.member_role)) {
     return json({ ok: false, error: "wallet_manage_permission_required" }, 403);
   }
   let body;
@@ -703,20 +703,334 @@ function safeInvoiceView(row) {
     created_at: row.created_at
   };
 }
-async function merchantContext(request, env) {
-  const user = await getSessionUser(request, env);
-  if (!user) return { response: json({ ok: false, error: "unauthorized" }, 401) };
-  if (user.role !== "merchant") return { response: json({ ok: false, error: "merchant_access_required" }, 403) };
-  const membership = await env.DB.prepare(
-    "SELECT m.id AS merchant_id,m.display_name,m.status AS merchant_status,m.default_fee_ppm,m.default_spread_ppm,m.min_invoice_toman,m.max_invoice_toman,mm.member_role " +
-    "FROM merchant_memberships mm JOIN merchants m ON m.id=mm.merchant_id " +
-    "WHERE mm.user_id=? AND mm.status='active' AND m.status='active' LIMIT 1"
-  ).bind(user.id).first();
-  if (!membership) return { response: json({ ok: false, error: "active_merchant_membership_required" }, 403) };
-  return { user, merchant: membership };
+async function merchantContext(request, env, requiredScope = null) {
+  const sessionUser = await getSessionUser(request, env);
+  if (sessionUser) {
+    if (sessionUser.role !== "merchant") return { response: json({ ok: false, error: "merchant_access_required" }, 403) };
+    const membership = await env.DB.prepare(
+      "SELECT m.id AS merchant_id,m.display_name,m.status AS merchant_status,m.default_fee_ppm,m.default_spread_ppm,m.min_invoice_toman,m.max_invoice_toman,mm.member_role " +
+      "FROM merchant_memberships mm JOIN merchants m ON m.id=mm.merchant_id " +
+      "WHERE mm.user_id=? AND mm.status='active' AND m.status='active' LIMIT 1"
+    ).bind(sessionUser.id).first();
+    if (!membership) return { response: json({ ok: false, error: "active_merchant_membership_required" }, 403) };
+    return { user: sessionUser, merchant: membership, apiKey: false };
+  }
+
+  const authorization = String(request.headers.get("Authorization") || "");
+  const bearer = authorization.match(/^Bearer\\s+(.+)$/i)?.[1] || "";
+  const apiKey = String(request.headers.get("X-API-Key") || (bearer.startsWith("gp_live_") ? bearer : "")).trim();
+  if (!/^gp_live_[a-f0-9]{64}$/.test(apiKey)) {
+    return { response: json({ ok: false, error: "unauthorized" }, 401) };
+  }
+  const now = new Date().toISOString();
+  const key = await env.DB.prepare(
+    "SELECT k.id AS api_key_id,k.merchant_id,k.scopes_json,k.created_by_user_id," +
+    "m.display_name,m.status AS merchant_status,m.default_fee_ppm,m.default_spread_ppm,m.min_invoice_toman,m.max_invoice_toman," +
+    "mm.member_role,u.telegram_id,u.username,u.first_name,u.last_name,u.language_code,u.role,u.status AS user_status " +
+    "FROM api_keys k JOIN merchants m ON m.id=k.merchant_id " +
+    "JOIN merchant_memberships mm ON mm.merchant_id=k.merchant_id AND mm.user_id=k.created_by_user_id " +
+    "JOIN app_users u ON u.id=k.created_by_user_id " +
+    "WHERE k.key_hash=? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>?) " +
+    "AND m.status='active' AND mm.status='active' AND u.status='active' LIMIT 1"
+  ).bind(await sha256(apiKey), now).first();
+  if (!key) return { response: json({ ok: false, error: "invalid_or_expired_api_key" }, 401) };
+  let scopes = [];
+  try { scopes = JSON.parse(key.scopes_json || "[]"); } catch {}
+  if (!Array.isArray(scopes)) scopes = [];
+  if (requiredScope && !scopes.includes(requiredScope)) {
+    return { response: json({ ok: false, error: "api_key_scope_forbidden", required_scope: requiredScope }, 403) };
+  }
+  await env.DB.prepare("UPDATE api_keys SET last_used_at=? WHERE id=? AND revoked_at IS NULL")
+    .bind(now, key.api_key_id).run();
+  const user = {
+    id: key.created_by_user_id,
+    telegram_id: key.telegram_id,
+    username: key.username,
+    first_name: key.first_name,
+    last_name: key.last_name,
+    language_code: key.language_code,
+    role: key.role,
+    status: key.user_status
+  };
+  return {
+    user,
+    apiKey: true,
+    scopes,
+    merchant: {
+      merchant_id: key.merchant_id,
+      display_name: key.display_name,
+      merchant_status: key.merchant_status,
+      default_fee_ppm: key.default_fee_ppm,
+      default_spread_ppm: key.default_spread_ppm,
+      min_invoice_toman: key.min_invoice_toman,
+      max_invoice_toman: key.max_invoice_toman,
+      member_role: key.member_role
+    }
+  };
+}
+
+async function merchantManageContext(request, env) {
+  const context = await merchantContext(request, env);
+  if (context.response) return context;
+  if (context.apiKey) return { response: json({ ok: false, error: "interactive_session_required" }, 403) };
+  if (!["owner", "admin"].includes(context.merchant.member_role)) {
+    return { response: json({ ok: false, error: "merchant_owner_permission_required" }, 403) };
+  }
+  return context;
+}
+
+const MERCHANT_API_SCOPES = ["invoices:read", "invoices:create", "wallets:read", "wallets:write"];
+const MERCHANT_WEBHOOK_EVENTS = ["invoice.created", "invoice.payment_confirmed", "invoice.payment_review", "invoice.expired"];
+
+async function merchantApiKeyList(request, env) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const result = await env.DB.prepare(
+    "SELECT id,label,key_prefix,scopes_json,last_used_at,expires_at,revoked_at,created_at " +
+    "FROM api_keys WHERE merchant_id=? ORDER BY created_at DESC LIMIT 50"
+  ).bind(context.merchant.merchant_id).all();
+  return json({ ok: true, api_keys: result.results || [] });
+}
+
+async function createMerchantApiKey(request, env) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const label = String(body?.label || "").trim().slice(0, 60);
+  if (label.length < 2) return json({ ok: false, error: "api_key_label_required" }, 400);
+  const scopes = Array.isArray(body?.scopes) ? Array.from(new Set(body.scopes.map(x => String(x)))) : ["invoices:read", "invoices:create"];
+  if (!scopes.length || scopes.some(scope => !MERCHANT_API_SCOPES.includes(scope))) {
+    return json({ ok: false, error: "invalid_api_key_scopes" }, 400);
+  }
+  const expiresInDays = Number(body?.expires_in_days ?? 90);
+  if (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 365) {
+    return json({ ok: false, error: "invalid_api_key_expiry" }, 400);
+  }
+  const now = new Date().toISOString();
+  const count = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM api_keys WHERE merchant_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)"
+  ).bind(context.merchant.merchant_id, now).first();
+  if (Number(count?.n || 0) >= 10) return json({ ok: false, error: "api_key_limit_reached" }, 409);
+  const secret = "gp_live_" + newToken();
+  const id = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + expiresInDays * 86400000).toISOString();
+  const prefix = secret.slice(0, 16);
+  await env.DB.prepare(
+    "INSERT INTO api_keys(id,merchant_id,label,key_prefix,key_hash,scopes_json,created_by_user_id,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+  ).bind(id, context.merchant.merchant_id, label, prefix, await sha256(secret), JSON.stringify(scopes), context.user.id, expiresAt, now).run();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_api_key_created", "api_key", id, JSON.stringify({ label, scopes, key_prefix: prefix, expires_at: expiresAt }), now).run();
+  return json({ ok: true, api_key: { id, label, key_prefix: prefix, scopes, expires_at: expiresAt, created_at: now }, secret }, 201);
+}
+
+async function revokeMerchantApiKey(request, env, keyId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const now = new Date().toISOString();
+  const result = await env.DB.prepare(
+    "UPDATE api_keys SET revoked_at=? WHERE id=? AND merchant_id=? AND revoked_at IS NULL"
+  ).bind(now, keyId, context.merchant.merchant_id).run();
+  if (!result.meta || result.meta.changes === 0) return json({ ok: false, error: "api_key_not_found_or_revoked" }, 404);
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_api_key_revoked", "api_key", keyId, "{}", now).run();
+  return json({ ok: true, revoked_at: now });
+}
+
+async function encryptWebhookSecret(env, secret) {
+  const key = await integrationConfigCryptoKey(env, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(secret));
+  return JSON.stringify({ version: 1, iv: integrationBase64Encode(iv), ciphertext: integrationBase64Encode(new Uint8Array(encrypted)) });
+}
+
+async function decryptWebhookSecret(env, envelopeValue) {
+  const envelope = JSON.parse(String(envelopeValue || "{}"));
+  if (!envelope || envelope.version !== 1 || !envelope.iv || !envelope.ciphertext) throw new Error("webhook_secret_envelope_invalid");
+  const key = await integrationConfigCryptoKey(env, ["decrypt"]);
+  const clear = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: integrationBase64Decode(envelope.iv) },
+    key,
+    integrationBase64Decode(envelope.ciphertext)
+  );
+  return new TextDecoder().decode(clear);
+}
+
+function normalizeWebhookUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > 2048) throw new Error("invalid_webhook_url");
+  let url;
+  try { url = new URL(raw); } catch { throw new Error("invalid_webhook_url"); }
+  const host = url.hostname.toLowerCase();
+  const isIpv4Literal = /^\\d{1,3}(?:\\.\\d{1,3}){3}$/.test(host);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash ||
+      (url.port && url.port !== "443") || isIpv4Literal || host.includes(":") ||
+      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      host.endsWith(".internal") || host.endsWith(".test") || !/^[a-z0-9.-]+$/.test(host)) {
+    throw new Error("invalid_webhook_url");
+  }
+  return url.toString();
+}
+
+async function merchantWebhookList(request, env) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const result = await env.DB.prepare(
+    "SELECT e.id,e.label,e.url,e.events_json,e.is_active,e.created_at,e.updated_at," +
+    "COUNT(d.id) AS delivery_count,SUM(CASE WHEN d.status='delivered' THEN 1 ELSE 0 END) AS delivered_count " +
+    "FROM webhook_endpoints e LEFT JOIN webhook_deliveries d ON d.endpoint_id=e.id " +
+    "WHERE e.merchant_id=? GROUP BY e.id ORDER BY e.created_at DESC LIMIT 50"
+  ).bind(context.merchant.merchant_id).all();
+  return json({ ok: true, webhooks: result.results || [] });
+}
+
+async function createMerchantWebhook(request, env) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const label = String(body?.label || "").trim().slice(0, 80);
+  if (label.length < 2) return json({ ok: false, error: "webhook_label_required" }, 400);
+  let url;
+  try { url = normalizeWebhookUrl(body?.url); } catch { return json({ ok: false, error: "invalid_webhook_url" }, 400); }
+  const events = Array.isArray(body?.events) ? Array.from(new Set(body.events.map(x => String(x)))) : [];
+  if (!events.length || events.some(event => !MERCHANT_WEBHOOK_EVENTS.includes(event))) {
+    return json({ ok: false, error: "invalid_webhook_events", allowed_events: MERCHANT_WEBHOOK_EVENTS }, 400);
+  }
+  const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM webhook_endpoints WHERE merchant_id=? AND is_active=1")
+    .bind(context.merchant.merchant_id).first();
+  if (Number(count?.n || 0) >= 10) return json({ ok: false, error: "webhook_limit_reached" }, 409);
+  const id = crypto.randomUUID();
+  const secret = "whsec_" + newToken();
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    "INSERT INTO webhook_endpoints(id,merchant_id,url,secret_hash,events_json,is_active,label,secret_ciphertext,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?,?,?)"
+  ).bind(id, context.merchant.merchant_id, url, await sha256(secret), JSON.stringify(events), label, await encryptWebhookSecret(env, secret), now, now).run();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_webhook_created", "webhook_endpoint", id, JSON.stringify({ label, url, events }), now).run();
+  return json({ ok: true, webhook: { id, label, url, events, is_active: true, created_at: now }, secret }, 201);
+}
+
+async function rotateMerchantWebhookSecret(request, env, endpointId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const endpoint = await env.DB.prepare(
+    "SELECT id FROM webhook_endpoints WHERE id=? AND merchant_id=? AND is_active=1 LIMIT 1"
+  ).bind(endpointId, context.merchant.merchant_id).first();
+  if (!endpoint) return json({ ok: false, error: "webhook_not_found" }, 404);
+  const secret = "whsec_" + newToken();
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    "UPDATE webhook_endpoints SET secret_hash=?,secret_ciphertext=?,updated_at=? WHERE id=? AND merchant_id=?"
+  ).bind(await sha256(secret), await encryptWebhookSecret(env, secret), now, endpointId, context.merchant.merchant_id).run();
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_webhook_secret_rotated", "webhook_endpoint", endpointId, "{}", now).run();
+  return json({ ok: true, secret, rotated_at: now });
+}
+
+async function disableMerchantWebhook(request, env, endpointId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const now = new Date().toISOString();
+  const result = await env.DB.prepare(
+    "UPDATE webhook_endpoints SET is_active=0,updated_at=? WHERE id=? AND merchant_id=? AND is_active=1"
+  ).bind(now, endpointId, context.merchant.merchant_id).run();
+  if (!result.meta || result.meta.changes === 0) return json({ ok: false, error: "webhook_not_found_or_disabled" }, 404);
+  await env.DB.prepare(
+    "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(crypto.randomUUID(), context.user.id, "merchant_webhook_disabled", "webhook_endpoint", endpointId, "{}", now).run();
+  return json({ ok: true, disabled_at: now });
+}
+
+async function merchantWebhookDeliveries(request, env, endpointId) {
+  const context = await merchantManageContext(request, env);
+  if (context.response) return context.response;
+  const endpoint = await env.DB.prepare(
+    "SELECT id FROM webhook_endpoints WHERE id=? AND merchant_id=? LIMIT 1"
+  ).bind(endpointId, context.merchant.merchant_id).first();
+  if (!endpoint) return json({ ok: false, error: "webhook_not_found" }, 404);
+  const result = await env.DB.prepare(
+    "SELECT id,event_type,event_id,status,attempts,next_attempt_at,last_response_code,last_error,created_at,delivered_at " +
+    "FROM webhook_deliveries WHERE endpoint_id=? ORDER BY created_at DESC LIMIT 50"
+  ).bind(endpointId).all();
+  return json({ ok: true, deliveries: result.results || [] });
+}
+
+async function queueMerchantWebhookEvent(env, merchantId, eventType, data) {
+  if (!MERCHANT_WEBHOOK_EVENTS.includes(eventType)) return;
+  const endpoints = await env.DB.prepare(
+    "SELECT id,events_json FROM webhook_endpoints WHERE merchant_id=? AND is_active=1"
+  ).bind(merchantId).all();
+  const eventId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const payload = JSON.stringify({ id: eventId, type: eventType, created_at: createdAt, data });
+  for (const endpoint of endpoints.results || []) {
+    let events = [];
+    try { events = JSON.parse(endpoint.events_json || "[]"); } catch {}
+    if (!Array.isArray(events) || !events.includes(eventType)) continue;
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO webhook_deliveries(id,merchant_id,endpoint_id,event_type,event_id,payload_json,status,attempts,created_at) " +
+      "VALUES(?,?,?,?,?,?,'queued',0,?)"
+    ).bind(crypto.randomUUID(), merchantId, endpoint.id, eventType, eventId, payload, createdAt).run();
+  }
+}
+
+async function processWebhookDeliveries(env) {
+  const now = new Date().toISOString();
+  const due = await env.DB.prepare(
+    "SELECT d.id,d.endpoint_id,d.event_type,d.event_id,d.payload_json,d.attempts,e.url,e.secret_ciphertext " +
+    "FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id=d.endpoint_id " +
+    "WHERE e.is_active=1 AND d.status IN ('queued','failed') AND d.attempts<8 " +
+    "AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?) ORDER BY d.created_at ASC LIMIT 20"
+  ).bind(now).all();
+  for (const delivery of due.results || []) {
+    const attempt = Number(delivery.attempts || 0) + 1;
+    const claim = await env.DB.prepare(
+      "UPDATE webhook_deliveries SET status='delivering',attempts=? WHERE id=? AND status IN ('queued','failed') AND attempts=?"
+    ).bind(attempt, delivery.id, Number(delivery.attempts || 0)).run();
+    if (claim.meta && claim.meta.changes === 0) continue;
+    let responseCode = null;
+    let errorCode = null;
+    try {
+      if (!delivery.secret_ciphertext) throw new Error("webhook_secret_unavailable");
+      const secret = await decryptWebhookSecret(env, delivery.secret_ciphertext);
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const body = delivery.payload_json;
+      const signature = hex(await hmac(new TextEncoder().encode(secret), new TextEncoder().encode(timestamp + "." + body)));
+      const response = await fetch(delivery.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "X-GRAM-PAY-Event": delivery.event_type,
+          "X-GRAM-PAY-Delivery": delivery.event_id,
+          "X-GRAM-PAY-Timestamp": timestamp,
+          "X-GRAM-PAY-Signature": "sha256=" + signature
+        },
+        body,
+        redirect: "error",
+        signal: AbortSignal.timeout(10000)
+      });
+      responseCode = response.status;
+      if (!response.ok) throw new Error("webhook_http_" + response.status);
+      await env.DB.prepare(
+        "UPDATE webhook_deliveries SET status='delivered',delivered_at=?,last_response_code=?,last_error=NULL,next_attempt_at=NULL WHERE id=?"
+      ).bind(new Date().toISOString(), responseCode, delivery.id).run();
+    } catch (error) {
+      errorCode = String(error?.message || "webhook_delivery_failed").replace(/[^a-zA-Z0-9_:\-]/g, "").slice(0, 120);
+      const delayMs = Math.min(3600000, 30000 * (2 ** Math.max(0, attempt - 1)));
+      const nextAttemptAt = attempt < 8 ? new Date(Date.now() + delayMs).toISOString() : null;
+      await env.DB.prepare(
+        "UPDATE webhook_deliveries SET status='failed',last_response_code=?,last_error=?,next_attempt_at=? WHERE id=?"
+      ).bind(responseCode, errorCode, nextAttemptAt, delivery.id).run();
+    }
+  }
 }
 async function merchantInvoiceList(request, env) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "invoices:read");
   if (context.response) return context.response;
   const result = await env.DB.prepare(
     "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
@@ -727,9 +1041,9 @@ async function merchantInvoiceList(request, env) {
   return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_create_invoices });
 }
 async function createMerchantInvoice(request, env) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "invoices:create");
   if (context.response) return context.response;
-  if (!["owner", "admin", "finance"].includes(context.merchant.member_role)) {
+  if (!context.apiKey && !["owner", "admin", "finance"].includes(context.merchant.member_role)) {
     return json({ ok: false, error: "invoice_create_permission_required" }, 403);
   }
   const readiness = integrationReadiness(env);
@@ -831,6 +1145,13 @@ async function createMerchantInvoice(request, env) {
   await env.DB.prepare(
     "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
   ).bind(crypto.randomUUID(),context.user.id,"blupal_invoice_created","invoice",invoiceId,JSON.stringify({merchant_id:context.merchant.merchant_id,amount_toman:amountToman,blupal_invoice_id:providerInvoice.invoice_id})).run();
+  await queueMerchantWebhookEvent(env, context.merchant.merchant_id, "invoice.created", {
+    invoice_id: invoiceId,
+    external_id: externalId,
+    amount_toman: amountToman,
+    gram_amount_nano: Number(gramNano),
+    status: directPaymentReady ? "waiting_for_bank" : "under_review"
+  });
   return directPaymentReady ? json({ ok: true, invoice: safeInvoiceView(row) }, 201) : json({ ok: false, error: "payment_card_details_unavailable", invoice: safeInvoiceView(row) }, 502);
 }
 async function reconcileBlupalInvoice(env, invoice, providerStatus) {
@@ -850,6 +1171,14 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
         .bind(next,providerStatus.status,now,payloadHash,now,invoice.id),
       env.DB.prepare("UPDATE price_quotes SET status='released' WHERE id=? AND status='reserved'").bind(invoice.price_quote_id)
     ]);
+    if (next === "expired") {
+      await queueMerchantWebhookEvent(env, invoice.merchant_id, "invoice.expired", {
+        invoice_id: invoice.id,
+        external_id: invoice.external_id,
+        amount_toman: invoice.amount_toman,
+        status: next
+      });
+    }
     return { status: next, paid: false };
   }
   if (providerStatus.status !== "PAID" || providerStatus.mode !== "live" || !exactAmounts || !providerStatus.transaction_id) {
@@ -886,10 +1215,19 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
       .bind(crypto.randomUUID(),"blupal_payment_"+(quoteValid ? "confirmed" : "review"),"invoice",invoice.id,JSON.stringify({provider_transaction_id:providerStatus.transaction_id,quote_valid:quoteValid}))
   ];
   await env.DB.batch(statements);
+  await queueMerchantWebhookEvent(env, invoice.merchant_id,
+    quoteValid ? "invoice.payment_confirmed" : "invoice.payment_review", {
+      invoice_id: invoice.id,
+      external_id: invoice.external_id,
+      amount_toman: invoice.amount_toman,
+      gram_amount_nano: invoice.gram_amount_nano,
+      status: nextStatus,
+      paid_at: now
+    });
   return { status: nextStatus, paid: true, verified: true, quote_valid: quoteValid };
 }
 async function refreshMerchantInvoice(request, env, invoiceId) {
-  const context = await merchantContext(request, env);
+  const context = await merchantContext(request, env, "invoices:read");
   if (context.response) return context.response;
   const invoice = await env.DB.prepare(
     "SELECT * FROM invoices WHERE id=? AND merchant_id=? AND payment_provider='blupal' LIMIT 1"
@@ -1206,6 +1544,31 @@ async function route(request, env) {
   if (method === "GET" && path === "/api/v1/me") {
     const user = await getSessionUser(request, env);
     return user ? json({ ok: true, user: safeUser(user) }) : json({ ok: false, error: "unauthorized" }, 401);
+  }
+  if (method === "GET" && path === "/api/v1/merchant/api-keys") {
+    return await merchantApiKeyList(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/merchant/api-keys") {
+    return await createMerchantApiKey(request, env);
+  }
+  const merchantApiKeyRevokeMatch = path.match(/^\\/api\\/v1\\/merchant\\/api-keys\\/([a-f0-9-]+)\\/revoke$/i);
+  if (method === "POST" && merchantApiKeyRevokeMatch) {
+    return await revokeMerchantApiKey(request, env, merchantApiKeyRevokeMatch[1]);
+  }
+  if (method === "GET" && path === "/api/v1/merchant/webhooks") {
+    return await merchantWebhookList(request, env);
+  }
+  if (method === "POST" && path === "/api/v1/merchant/webhooks") {
+    return await createMerchantWebhook(request, env);
+  }
+  const merchantWebhookActionMatch = path.match(/^\\/api\\/v1\\/merchant\\/webhooks\\/([a-f0-9-]+)\\/(rotate|disable|deliveries)$/i);
+  if (merchantWebhookActionMatch && method === "GET" && merchantWebhookActionMatch[2].toLowerCase() === "deliveries") {
+    return await merchantWebhookDeliveries(request, env, merchantWebhookActionMatch[1]);
+  }
+  if (merchantWebhookActionMatch && method === "POST") {
+    const action = merchantWebhookActionMatch[2].toLowerCase();
+    if (action === "rotate") return await rotateMerchantWebhookSecret(request, env, merchantWebhookActionMatch[1]);
+    if (action === "disable") return await disableMerchantWebhook(request, env, merchantWebhookActionMatch[1]);
   }
   if (method === "GET" && path === "/api/v1/merchant/wallets") {
     return await merchantWalletList(request, env);
