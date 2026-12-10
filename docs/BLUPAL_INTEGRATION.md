@@ -14,11 +14,20 @@ All provider requests are server-to-server from the Cloudflare Worker. The API k
 1. Merchant submits an integer amount in Toman.
 2. GRAM PAY reads the live GRAM/IRT ask from Bitpin and calculates the service fee, spread and GRAM estimate using integer arithmetic.
 3. GRAM PAY sends `amount = amount_toman * 10` to BluPal because the provider amount is in Rial.
-4. BluPal returns `amount`, `final_amount`, `invoice_id`, `payment_link`, optional `card_number` and `mode`.
-5. GRAM PAY stores the original amount and exact final Rial amount separately. The random 0–999 Rial suffix is an exact payment-matching amount; it is not added to the merchant's GRAM entitlement.
+4. The provider returns `amount`, `final_amount`, `invoice_id`, `payment_link`, `card_number` and `mode`. GRAM PAY ignores and discards `payment_link`; the card number and exact amount are used to render the GRAM PAY checkout page.
+5. GRAM PAY stores the original amount and exact final Rial amount separately. The customer is never redirected to the provider-hosted page and does not see provider branding. The random 0–999 Rial suffix is an exact payment-matching amount; it is not added to the merchant's GRAM entitlement.
 6. The GRAM price quote is internally locked for ten minutes. The published live invoice response has no expiry. If a payment is confirmed after the quote expiry, it is recorded as `under_review`, not automatically converted.
 
 The provider currently documents invoice limits of 100,000–500,000,000 Rial. GRAM PAY applies the lower of the merchant's own limits and the provider's maximum.
+
+## Customer checkout and callback
+The only customer-facing URL is the GRAM PAY-owned link `https://gram-pay-api.hazhanhasani4268.workers.dev/pay/{public_token}`. The public token is a random 128-bit value stored on the invoice. The checkout page displays the merchant/order context, destination card number and exact Rial amount, with copy controls and a status refresh. It does not contain provider branding or a provider payment URL.
+
+Register this callback/webhook URL in the provider API Key settings:
+
+`https://gram-pay-api.hazhanhasani4268.workers.dev/api/v1/webhooks/blupal`
+
+This endpoint is a server-to-server payment notification receiver, not a customer redirect/return URL. The customer stays on the GRAM PAY page and can refresh the payment status there.
 
 ## Webhook verification
 BluPal's published guide does not document a webhook signature or secret header. Therefore:
@@ -37,7 +46,7 @@ Webhook URL to configure in the BluPal API Key settings:
 The published create endpoint does not document a provider-side idempotency key. GRAM PAY requires a merchant-scoped idempotency key and creates its local invoice record before contacting BluPal. If the network times out or a server error leaves the provider outcome unknown, the local invoice is put into `under_review`; the same request is not blindly repeated because it might create a second provider invoice.
 
 ## Current launch gate
-The adapter and merchant invoice UI are implemented, but real invoice issuance remains fail-closed until all of the following exist and are approved:
+The adapter and provider-neutral GRAM PAY checkout are implemented, but real invoice issuance remains fail-closed until all of the following exist and are approved:
 - BluPal live API key and explicit collection switch.
 - Authenticated Bitpin private order adapter.
 - TON treasury signing and payout adapter.
