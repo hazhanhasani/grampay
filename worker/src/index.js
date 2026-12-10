@@ -675,8 +675,10 @@ async function createMerchantWallet(request, env) {
 async function publicInvoiceDetails(env, token) {
   const invoice = await env.DB.prepare(
     "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.quote_expires_at," +
-    "i.blupal_card_number,i.blupal_final_amount_irr,i.created_at,m.display_name AS merchant_name " +
-    "FROM invoices i JOIN merchants m ON m.id=i.merchant_id WHERE i.public_token=? AND i.payment_provider='blupal' LIMIT 1"
+    "i.blupal_card_number,i.blupal_final_amount_irr,i.payout_wallet_address,i.payout_wallet_memo,i.created_at," +
+    "mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,m.display_name AS merchant_name " +
+    "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id " +
+    "WHERE i.public_token=? AND i.payment_provider='blupal' LIMIT 1"
   ).bind(token).first();
   if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
   const now = Date.now();
@@ -700,6 +702,9 @@ async function publicInvoiceDetails(env, token) {
       network_code: invoice.network_code,
       gram_amount_nano: invoice.gram_amount_nano,
       status,
+      gram_delivery_status: invoice.status === "completed" ? "sent" : invoice.status === "bank_confirmed" ? "manual_pending" : "not_paid",
+      payout_tx_hash: invoice.payout_tx_hash || null,
+      payout_confirmed_at: invoice.payout_confirmed_at || null,
       payment_available: paymentAvailable,
       card_number: paymentAvailable ? invoice.blupal_card_number : null,
       final_amount_irr: paymentAvailable ? invoice.blupal_final_amount_irr : null,
@@ -755,6 +760,10 @@ function safeInvoiceView(row) {
     can_refresh: Boolean(row.blupal_invoice_id),
     card_number: row.blupal_card_number,
     final_amount_irr: row.blupal_final_amount_irr,
+    payout_wallet_address: row.payout_wallet_address || null,
+    payout_wallet_memo: row.payout_wallet_memo || null,
+    payout_tx_hash: row.payout_tx_hash || null,
+    payout_confirmed_at: row.payout_confirmed_at || null,
     paid_at: row.paid_at,
     created_at: row.created_at
   };
@@ -836,7 +845,7 @@ async function merchantManageContext(request, env) {
 }
 
 const MERCHANT_API_SCOPES = ["invoices:read", "invoices:create", "wallets:read", "wallets:write"];
-const MERCHANT_WEBHOOK_EVENTS = ["invoice.created", "invoice.payment_confirmed", "invoice.payment_review", "invoice.expired"];
+const MERCHANT_WEBHOOK_EVENTS = ["invoice.created", "invoice.payment_confirmed", "invoice.payment_review", "invoice.expired", "invoice.gram_sent"];
 
 async function merchantApiKeyList(request, env) {
   const context = await merchantManageContext(request, env);
@@ -1089,12 +1098,14 @@ async function merchantInvoiceList(request, env) {
   const context = await merchantContext(request, env, "invoices:read");
   if (context.response) return context.response;
   const result = await env.DB.prepare(
-    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,payment_provider," +
-    "public_token,blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
-    "FROM invoices WHERE merchant_id=? ORDER BY created_at DESC LIMIT 100"
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at " +
+    "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? ORDER BY i.created_at DESC LIMIT 100"
   ).bind(context.merchant.merchant_id).all();
   const readiness = integrationReadiness(env);
-  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payment_available: readiness.can_create_invoices });
+  const wallet = await env.DB.prepare("SELECT id FROM merchant_wallets WHERE merchant_id=? AND asset_symbol='GRAM' AND network_code='TON' AND status='verified' ORDER BY is_default DESC,verified_at DESC,created_at DESC LIMIT 1")
+    .bind(context.merchant.merchant_id).first();
+  return json({ ok: true, invoices: (result.results || []).map(safeInvoiceView), payout_wallet_ready: Boolean(wallet), payment_available: readiness.can_create_invoices && Boolean(wallet) });
 }
 async function createMerchantInvoice(request, env) {
   const context = await merchantContext(request, env, "invoices:create");
@@ -1135,6 +1146,11 @@ async function createMerchantInvoice(request, env) {
       .bind(context.merchant.merchant_id, externalId).first();
     if (duplicateExternal) return json({ ok: false, error: "external_id_already_used" }, 409);
   }
+  const payoutWallet = await env.DB.prepare(
+    "SELECT id,address,memo FROM merchant_wallets WHERE merchant_id=? AND asset_symbol='GRAM' AND network_code='TON' AND status='verified' " +
+    "ORDER BY is_default DESC,verified_at DESC,created_at DESC LIMIT 1"
+  ).bind(context.merchant.merchant_id).first();
+  if (!payoutWallet) return json({ ok: false, error: "verified_wallet_required" }, 409);
 
   let market;
   try { market = await getGramMarketQuote(env); }
@@ -1170,9 +1186,9 @@ async function createMerchantInvoice(request, env) {
       "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,'reserved')"
     ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
     env.DB.prepare(
-      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,created_at,updated_at) " +
-      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?)"
-    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,quotedAt,quotedAt)
+      "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,payout_wallet_id,payout_wallet_address,payout_wallet_memo,created_at,updated_at) " +
+      "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?,?,?,?)"
+    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)    ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,quotedAt,quotedAt)
   ]);
   let providerInvoice;
   try {
@@ -1194,9 +1210,9 @@ async function createMerchantInvoice(request, env) {
     "UPDATE invoices SET status=?,blupal_invoice_id=?,blupal_payment_link=NULL,blupal_card_number=?,blupal_amount_irr=?,blupal_final_amount_irr=?,blupal_mode=?,blupal_status='PENDING',payment_provider_error=?,blupal_last_checked_at=?,updated_at=? WHERE id=? AND status='created'"
   ).bind(directPaymentReady ? "waiting_for_bank" : "under_review",providerInvoice.invoice_id,providerInvoice.card_number,providerInvoice.amount_irr,providerInvoice.final_amount_irr,providerInvoice.mode,directPaymentReady ? null : "payment_card_details_unavailable",createdAt,createdAt,invoiceId).run();
   const row = await env.DB.prepare(
-    "SELECT id,external_id,amount_toman,service_fee_toman,asset_symbol,network_code,gram_amount_nano,status,expires_at,quote_expires_at,public_token," +
-    "blupal_invoice_id,blupal_card_number,blupal_amount_irr,blupal_final_amount_irr,blupal_status,paid_at,blupal_confirmed_at,created_at " +
-    "FROM invoices WHERE id=? LIMIT 1"
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.public_token," +
+    "i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at " +
+    "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.id=? LIMIT 1"
   ).bind(invoiceId).first();
   await env.DB.prepare(
     "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,?,?,?,?,?)"
@@ -1406,6 +1422,67 @@ function integrationReadiness(env) {
     ]
   };
 }
+async function adminManualGramPayout(request, env, invoiceId) {
+  const auth = await adminOnly(request, env);
+  if (auth.response) return auth.response;
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+  const txHash = String(body?.tx_hash || "").trim();
+  const notes = String(body?.notes || "").trim().slice(0, 500);
+  if (!/^[A-Za-z0-9_+/=-]{32,128}$/.test(txHash)) {
+    return json({ ok: false, error: "invalid_ton_transaction_hash" }, 400);
+  }
+  const invoice = await env.DB.prepare(
+    "SELECT id,merchant_id,gram_amount_nano,status,payout_wallet_id,payout_wallet_address,payout_wallet_memo " +
+    "FROM invoices WHERE id=? LIMIT 1"
+  ).bind(invoiceId).first();
+  if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
+  if (invoice.status === "completed") {
+    const existing = await env.DB.prepare("SELECT tx_hash,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
+      .bind(invoiceId).first();
+    return json({ ok: false, error: "manual_payout_already_recorded", payout: existing || null }, 409);
+  }
+  if (invoice.status !== "bank_confirmed" || !invoice.payout_wallet_id || !invoice.payout_wallet_address) {
+    return json({ ok: false, error: "invoice_not_ready_for_manual_payout", status: invoice.status }, 409);
+  }
+  const existingHash = await env.DB.prepare("SELECT invoice_id FROM manual_payouts WHERE tx_hash=? LIMIT 1")
+    .bind(txHash).first();
+  if (existingHash) return json({ ok: false, error: "ton_transaction_hash_already_used" }, 409);
+  const now = new Date().toISOString();
+  const payoutId = crypto.randomUUID();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO manual_payouts(id,invoice_id,merchant_id,wallet_id,wallet_address,wallet_memo,gram_amount_nano,tx_hash,admin_user_id,notes,created_at) " +
+        "SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed')"
+      ).bind(payoutId,invoice.id,invoice.merchant_id,invoice.payout_wallet_id,invoice.payout_wallet_address,invoice.payout_wallet_memo,invoice.gram_amount_nano,txHash,auth.user.id,notes || null,now,invoice.id),
+      env.DB.prepare("UPDATE invoices SET status='completed',updated_at=? WHERE id=? AND status='bank_confirmed'")
+        .bind(now,invoice.id),
+      env.DB.prepare(
+        "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)"
+      ).bind(crypto.randomUUID(),auth.user.id,"manual_gram_payout_confirmed","invoice",invoice.id,
+        JSON.stringify({ merchant_id: invoice.merchant_id, gram_amount_nano: invoice.gram_amount_nano, wallet_id: invoice.payout_wallet_id, tx_hash: txHash, notes: notes || null }),now)
+    ]);
+  } catch (error) {
+    const code = String(error?.message || "");
+    if (code.includes("UNIQUE") || code.includes("unique")) return json({ ok: false, error: "manual_payout_already_recorded_or_tx_hash_used" }, 409);
+    throw error;
+  }
+  const saved = await env.DB.prepare("SELECT tx_hash,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
+    .bind(invoiceId).first();
+  if (!saved) return json({ ok: false, error: "manual_payout_record_failed" }, 500);
+  await queueMerchantWebhookEvent(env, invoice.merchant_id, "invoice.gram_sent", {
+    invoice_id: invoice.id,
+    gram_amount_nano: invoice.gram_amount_nano,
+    wallet_address: invoice.payout_wallet_address,
+    memo: invoice.payout_wallet_memo || null,
+    tx_hash: saved.tx_hash,
+    confirmed_at: saved.created_at,
+    transfer_mode: "manual"
+  });
+  return json({ ok: true, payout: saved, invoice_status: "completed", transfer_mode: "manual" }, 201);
+}
+
 async function adminOverview(env) {
   const counts = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM merchants").first(),
@@ -1696,11 +1773,17 @@ async function route(request, env) {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
     const result = await env.DB.prepare(
-      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr,m.display_name AS merchant_name " +
-      "FROM invoices i JOIN merchants m ON m.id=i.merchant_id ORDER BY i.created_at DESC LIMIT 100"
+      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr," +
+      "i.payout_wallet_id,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.notes AS payout_notes,m.display_name AS merchant_name " +
+      "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id ORDER BY i.created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, invoices: result.results || [] });
   }
+  const manualPayoutMatch = path.match(/^\\/api\\/v1\\/admin\\/invoices\\/([a-f0-9-]+)\\/manual-payout$/i);
+  if (method === "POST" && manualPayoutMatch) {
+    return await adminManualGramPayout(request, env, manualPayoutMatch[1]);
+  }
+
   if (method === "GET" && path === "/api/v1/admin/bank-transactions") {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
