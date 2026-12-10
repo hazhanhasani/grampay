@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { getGramMarketQuote, bitpinCredentialStatus } from "../src/bitpin.js";
+import { getGramMarketQuote, bitpinCredentialStatus, testBitpinPrivateConnection } from "../src/bitpin.js";
 
 const originalFetch = globalThis.fetch;
 try {
@@ -31,6 +31,39 @@ try {
   const status = bitpinCredentialStatus({ BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret" });
   assert.equal(status.configured, true);
   assert.equal(status.market_symbol, "GRAM_IRT");
+
+  const privateRequests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    privateRequests.push({ url: String(url), options });
+    if (String(url).endsWith("/api/v1/usr/authenticate/")) {
+      assert.deepEqual(JSON.parse(options.body), { api_key: "key", secret_key: "secret" });
+      return new Response(JSON.stringify({ access: "temporary-access-token", refresh: "temporary-refresh-token" }), {
+        status: 200, headers: { "content-type": "application/json" }
+      });
+    }
+    if (String(url).endsWith("/api/v1/wlt/wallets/")) {
+      assert.equal(options.headers.Authorization, "Bearer temporary-access-token");
+      return new Response(JSON.stringify([{ asset: "IRT", balance: "999999", frozen: "0" }]), {
+        status: 200, headers: { "content-type": "application/json" }
+      });
+    }
+    throw new Error("Unexpected authenticated Bitpin URL");
+  };
+  const privateStatus = await testBitpinPrivateConnection({
+    BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret"
+  });
+  assert.equal(privateStatus.authenticated, true);
+  assert.equal(privateStatus.wallet_count, 1);
+  assert.equal(privateRequests.length, 2);
+  assert.equal(JSON.stringify(privateStatus).includes("999999"), false);
+
+  await assert.rejects(() => testBitpinPrivateConnection({}), /bitpin_credentials_missing/);
+  globalThis.fetch = async () => new Response(JSON.stringify({ detail: "IP not allowed" }), {
+    status: 403, headers: { "content-type": "application/json" }
+  });
+  await assert.rejects(() => testBitpinPrivateConnection({
+    BITPIN_API_KEY: "key", BITPIN_SECRET_KEY: "secret"
+  }), /bitpin_auth_http_403/);
 
   globalThis.fetch = async () => new Response(JSON.stringify([
     { symbol: "GRAM_IRT", tradable: false, suspended: true }
