@@ -54,7 +54,7 @@ The bot menu exposes `/start`, `/help`, `/status`, `/invoice`, `/wallet`, and `/
 
 ## D1 migrations
 
-The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order, including `0005_api_keys_and_webhook_delivery.sql` and `0006_manual_gram_payouts.sql`, before deploying code that uses the new columns.
+The reproducible schema is in `cloudflare/migrations/`. Apply migrations in order, including `0005_api_keys_and_webhook_delivery.sql`, `0006_manual_gram_payouts.sql` and `0007_merchant_net_gram_ledger.sql`, before deploying code that uses the new columns.
 
 ## Wallet and payment boundaries
 
