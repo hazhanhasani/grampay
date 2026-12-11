@@ -6,6 +6,8 @@ const index = await readFile(new URL("../src/index.js", import.meta.url), "utf8"
 const bitpin = await readFile(new URL("../src/bitpin.js", import.meta.url), "utf8");
 const migration = await readFile(new URL("../../cloudflare/migrations/0005_api_keys_and_webhook_delivery.sql", import.meta.url), "utf8");
 const payoutMigration = await readFile(new URL("../../cloudflare/migrations/0006_manual_gram_payouts.sql", import.meta.url), "utf8");
+const ledgerMigration = await readFile(new URL("../../cloudflare/migrations/0007_merchant_net_gram_ledger.sql", import.meta.url), "utf8");
+const ledgerMath = await readFile(new URL("../src/ledger-math.js", import.meta.url), "utf8");
 const checkout = await readFile(new URL("../src/checkout.js", import.meta.url), "utf8");
 const wrangler = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
 const docs = await readFile(new URL("../../docs/API.md", import.meta.url), "utf8");
@@ -14,6 +16,7 @@ for (const route of [
   'path === "/api/v1/merchant/api-keys"',
   'path === "/api/v1/merchant/webhooks"',
   '"/api/v1/merchant/invoices"',
+  `path === "/api/v1/merchant/balance"`,
   '"/api/v1/merchant/wallets"'
 ]) assert.ok(index.includes(route), "Missing merchant API route: " + route);
 
@@ -127,4 +130,22 @@ assert.ok(APP_HTML.includes("api/v1/merchant/webhooks"));
 assert.ok(!APP_HTML.includes("cfgBitpinApiKey"));
 assert.ok(!APP_HTML.includes("cfgBitpinSecretKey"));
 assert.ok(!APP_HTML.includes("bitpin_auth_http"));
+
+assert.ok(index.includes("async function merchantBalance"), "Merchant net balance must be served from a dedicated API.");
+assert.ok(index.includes("ledgerPostingStatements") && index.includes("unbalanced_ledger_transaction"), "Financial postings must use balanced ledger transactions.");
+assert.ok(index.includes('idempotencyKey:"invoice-credit:"'), "Verified invoice credits must be idempotent.");
+assert.ok(index.includes('idempotencyKey:"manual-payout:"'), "Manual payout ledger postings must be idempotent.");
+assert.ok(index.includes("buildPayoutBreakdown") && index.includes("network_fee_gram_equivalent_required"), "Manual payout must deduct validated actual GRAM-equivalent fees.");
+assert.ok(index.includes("insufficient_merchant_ledger_balance"), "Payout must be blocked if the ledger does not contain the invoice credit.");
+for (const column of ["gross_gram_amount_nano","service_fee_gram_nano","spread_fee_gram_nano","exchange_fee_gram_nano","withdrawal_fee_gram_nano","network_fee_gram_nano","fiat_payment_fee_gram_nano","network_fee_ton_nano","other_fee_gram_nano"]) {
+  assert.ok(ledgerMigration.includes(column), "Missing ledger migration column: " + column);
+}
+for (const account of ["system_gram_treasury","system_gram_service_fee_revenue","system_gram_spread_revenue","system_gram_exchange_fee_expense","system_gram_withdrawal_fee_expense","system_gram_network_fee_expense","system_gram_fiat_payment_fee_expense","system_gram_other_fee_expense"]) {
+  assert.ok(ledgerMigration.includes(account), "Missing ledger account: " + account);
+}
+assert.ok(ledgerMigration.includes("0007_merchant_net_gram_ledger"));
+assert.ok(ledgerMath.includes("parseGramAmountToNano") && ledgerMath.includes("buildInvoiceGramBreakdown"));
+assert.ok(docs.includes("/api/v1/merchant/balance") && docs.includes("network_fee_gram"));
+assert.ok(APP_HTML.includes('id="merchantBalanceBreakdown"') && APP_HTML.includes("/api/v1/merchant/balance"));
+assert.ok(APP_HTML.includes("payoutNetworkEquivalentRequired") && APP_HTML.includes("data-payout-preview"));
 console.log("GRAM PAY merchant API, webhook, Telegram and market-only checks passed.");
