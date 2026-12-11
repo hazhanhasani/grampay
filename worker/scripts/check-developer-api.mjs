@@ -51,6 +51,9 @@ assert.ok(index.includes("idempotency_key_reused_with_different_request"), "Reus
 assert.ok(index.includes("error.providerInvoiceId"), "Malformed BluPal create responses must retain a valid provider invoice ID for read-only recovery.");
 assert.ok(index.includes("providerFinalAmountValid") && index.includes("providerFinalAmount >= expectedAmount"), "Provider final amount must be a positive, exact provider-reported amount.");
 assert.ok(index.includes("publicInvoiceDetails") && index.includes("GRAM_PAY_PUBLIC_INVOICE_RECOVERY_RETRY"), "The customer checkout must revalidate recoverable provider-created invoices.");
+assert.ok(index.includes('"BLUPAL_CARD_HOLDER_NAME"'), "The recipient account holder name must be stored in encrypted integration settings.");
+assert.ok(index.includes('card_holder_name: paymentAvailable ? (String(env.BLUPAL_CARD_HOLDER_NAME || "").trim() || null) : null'), "The public checkout must only expose the configured card holder name for payable invoices.");
+assert.ok(APP_HTML.includes('id="cfgBlupalCardHolderName"') && APP_HTML.includes('BLUPAL_CARD_HOLDER_NAME:value("cfgBlupalCardHolderName")'), "Admins must be able to configure the bank card holder name from the Mini App.");
 assert.ok(index.includes("blupal_last_checked_at<=?"), "Public checkout recovery must be rate-limited to prevent repeated provider polling.");
 assert.ok(index.includes('providerStatus.status === "PENDING" && providerStatus.mode === "live" && exactAmounts'), "Pending status must still pass Live mode and exact amount validation.");
 assert.ok(index.includes('const recoverableCreate = invoice.status === "under_review"'), "Recoverable provider-created invoices must be revalidated before returning to payment-ready.");
