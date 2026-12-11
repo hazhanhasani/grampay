@@ -22,6 +22,7 @@
 - `cloudflare/migrations/` — ordered D1 schema migrations, including merchant API keys and webhook delivery
 - `docs/ARCHITECTURE.md` — architecture and invariants
 - `docs/API.md` — API key, invoice, wallet and webhook contract
+- `docs/openapi.yaml` — machine-readable OpenAPI 3.1 contract for public and merchant API routes
 - `docs/SECURITY.md` — operational security boundaries
 - `docs/BLUPAL_INTEGRATION.md` — primary fiat gateway integration
 

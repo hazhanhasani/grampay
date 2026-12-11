@@ -187,4 +187,30 @@ if (!APP_HTML.includes("balanceFiatPaymentFeeGram") || !APP_HTML.includes("payou
 if (!APP_HTML.includes("payoutNetworkEquivalentRequired") || !APP_HTML.includes("payoutNetPreview")) {
   throw new Error("Manual payout UI must validate TON fee equivalents and preview the net transfer amount.");
 }
+const documentationSections = [
+  'id="developerDocs"',
+  'id="gp-doc-start"',
+  'id="gp-doc-model"',
+  'id="gp-doc-auth"',
+  'id="gp-doc-requests"',
+  'id="gp-doc-endpoints"',
+  'id="gp-doc-invoices"',
+  'id="gp-doc-wallets"',
+  'id="gp-doc-balance"',
+  'id="gp-doc-webhooks"',
+  'id="gp-doc-signature"',
+  'id="gp-doc-errors"',
+  'id="gp-doc-security"',
+  'data-doc-copy="gp-doc-curl"',
+  'data-doc-copy="gp-doc-signature-node"',
+  'https://github.com/hazhanhasani/grampay/blob/main/docs/openapi.yaml'
+];
+for (const item of documentationSections) {
+  if (!APP_HTML.includes(item)) throw new Error("Developer documentation portal is missing: " + item);
+}
+if (!APP_HTML.includes("HMAC_SHA256(webhook_secret, timestamp + \".\" + raw_request_body)") ||
+    !APP_HTML.includes("invoice.payment_confirmed") ||
+    !APP_HTML.includes("invoice.gram_sent")) {
+  throw new Error("Developer documentation must describe signed webhook events and manual GRAM settlement.");
+}
 console.log("GRAM PAY UI syntax, page, onboarding and premium checkout checks passed.");

@@ -1,0 +1,920 @@
+openapi: 3.1.0
+info:
+  title: GRAM PAY Merchant API
+  version: 1.0.0
+  description: >-
+    Production REST API for GRAM PAY. Fiat collection is performed by BluPal,
+    Bitpin is a public GRAM/IRT market-data source only, and GRAM transfers are
+    manually performed and recorded by an administrator.
+servers:
+  - url: https://gram-pay-api.hazhanhasani4268.workers.dev
+    description: Production
+tags:
+  - name: Public
+    description: Public service, market and customer checkout status.
+  - name: Merchant Wallets
+    description: Merchant TON destination wallet management.
+  - name: Merchant Invoices
+    description: Invoice creation, retrieval and reconciliation.
+  - name: Merchant Balance
+    description: Ledger-backed GRAM balance and fee breakdown.
+  - name: Developer Management
+    description: API key and webhook management. Interactive owner/admin session required.
+security:
+  - ApiKeyBearer: []
+  - ApiKeyHeader: []
+paths:
+  /health:
+    get:
+      tags: [Public]
+      operationId: getHealth
+      summary: Check Worker and D1 health
+      security: []
+      responses:
+        '200':
+          description: Worker and database are healthy.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, const: true }
+                  service: { type: string }
+                  database: { type: string, const: connected }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1:
+    get:
+      tags: [Public]
+      operationId: getApiRoot
+      summary: Read API service descriptor
+      security: []
+      responses:
+        '200':
+          description: API root descriptor.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  service: { type: string }
+                  api_version: { type: string, const: v1 }
+                  status_url: { type: string }
+                  health_url: { type: string }
+                  documentation_url: { type: string, format: uri }
+                  settlement_model: { type: string }
+  /api/v1/status:
+    get:
+      tags: [Public]
+      operationId: getServiceStatus
+      summary: Read operating mode and readiness
+      security: []
+      responses:
+        '200':
+          description: Service status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { type: string }
+                  status: { type: string, const: online }
+                  mode:
+                    type: string
+                    enum: [live_collection_manual_settlement, production_setup_pending]
+                  live_operations_enabled: { type: boolean }
+  /api/v1/public/config:
+    get:
+      tags: [Public]
+      operationId: getPublicConfig
+      summary: Read public product metadata and feature flags
+      security: []
+      responses:
+        '200':
+          description: Public configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  product: { type: string, const: GRAM PAY }
+                  asset_symbol: { type: string, const: GRAM }
+                  network_code: { type: string, const: TON }
+                  languages:
+                    type: array
+                    items: { type: string, enum: [fa, en] }
+                  themes:
+                    type: array
+                    items: { type: string, enum: [light, dark] }
+                  settlement_interval_minutes: { type: integer, const: 60 }
+                  operating_mode: { type: string }
+                  features:
+                    type: object
+                    properties:
+                      market_data: { type: boolean }
+                      invoices: { type: boolean }
+                      api_keys: { type: boolean }
+                      webhooks: { type: boolean }
+                      bank_verification: { type: boolean }
+                      live_exchange_orders: { type: boolean }
+                      withdrawals: { type: boolean }
+  /api/v1/public/market/gram:
+    get:
+      tags: [Public]
+      operationId: getGramMarketQuote
+      summary: Read public GRAM/IRT market quote
+      description: Read-only Bitpin public market data. This endpoint never places an order or accesses a Bitpin account.
+      security: []
+      responses:
+        '200':
+          description: Current public market quote.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, quote]
+                properties:
+                  ok: { type: boolean, const: true }
+                  quote:
+                    type: object
+                    properties:
+                      provider: { type: string, const: bitpin }
+                      api_base: { type: string, format: uri }
+                      symbol: { type: string, example: GRAM_IRT }
+                      asset_symbol: { type: string, const: GRAM }
+                      network_code: { type: string, const: TON }
+                      quote_currency: { type: string, const: IRT }
+                      market_name: { type: string }
+                      buy_price: { type: string }
+                      sell_price: { type: string }
+                      buy_depth: { type: string }
+                      sell_depth: { type: string }
+                      tradable: { type: boolean }
+                      observed_at: { type: string, format: date-time }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/public/invoices/{token}:
+    get:
+      tags: [Public]
+      operationId: getPublicInvoice
+      summary: Read customer checkout payment status
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: Random 32-character public invoice token.
+          schema: { type: string, pattern: '^[a-fA-F0-9]{32}$' }
+      responses:
+        '200':
+          description: Customer-safe invoice state and payment instructions when payable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  invoice:
+                    type: object
+                    properties:
+                      merchant_name: { type: string }
+                      card_holder_name: { type: [string, 'null'] }
+                      external_id: { type: [string, 'null'] }
+                      amount_toman: { type: integer }
+                      asset_symbol: { type: string, const: GRAM }
+                      network_code: { type: string, const: TON }
+                      gram_amount_nano: { type: integer }
+                      status: { type: string, enum: [unavailable, pending, paid, review, expired, cancelled] }
+                      gram_delivery_status: { type: string, enum: [not_paid, manual_pending, sent] }
+                      payout_tx_hash: { type: [string, 'null'] }
+                      payout_confirmed_at: { type: [string, 'null'], format: date-time }
+                      payment_available: { type: boolean }
+                      card_number: { type: [string, 'null'] }
+                      final_amount_irr: { type: [integer, 'null'] }
+                      created_at: { type: string, format: date-time }
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/merchant/wallets:
+    get:
+      tags: [Merchant Wallets]
+      operationId: listMerchantWallets
+      summary: List merchant destination wallets
+      security:
+        - ApiKeyBearer: []
+        - ApiKeyHeader: []
+        - MerchantSessionCookie: []
+      responses:
+        '200':
+          description: Merchant wallets.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, wallets]
+                properties:
+                  ok: { type: boolean, const: true }
+                  wallets:
+                    type: array
+                    items: { $ref: '#/components/schemas/Wallet' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Merchant Wallets]
+      operationId: createMerchantWallet
+      summary: Register or update a TON destination wallet
+      description: New or reactivated wallets start pending and require administrator review. Registration does not send a transaction.
+      security:
+        - ApiKeyBearer: []
+        - ApiKeyHeader: []
+        - MerchantSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletCreateRequest'
+            examples:
+              mainWallet:
+                value:
+                  address: TON_MAINNET_ADDRESS
+                  label: Primary wallet
+                  memo: optional-comment
+      responses:
+        '201':
+          description: New wallet registered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WalletMutationResponse' }
+        '200':
+          description: Existing wallet updated or duplicate address recognized.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WalletMutationResponse' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/merchant/invoices:
+    get:
+      tags: [Merchant Invoices]
+      operationId: listMerchantInvoices
+      summary: List the latest merchant invoices
+      security:
+        - ApiKeyBearer: []
+        - ApiKeyHeader: []
+        - MerchantSessionCookie: []
+      responses:
+        '200':
+          description: Latest 100 invoices and current invoice-creation readiness.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  invoices:
+                    type: array
+                    items: { $ref: '#/components/schemas/Invoice' }
+                  payout_wallet_ready: { type: boolean }
+                  can_create_invoices: { type: boolean }
+                  payment_available: { type: boolean }
+                  settlement_mode: { type: string, const: manual }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Merchant Invoices]
+      operationId: createMerchantInvoice
+      summary: Create a fiat collection invoice
+      description: Creates a BluPal Live invoice and a GRAM PAY checkout URL. A verified TON destination wallet and all Live readiness gates are required.
+      security:
+        - ApiKeyBearer: []
+        - ApiKeyHeader: []
+        - MerchantSessionCookie: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Preferred idempotency key. If omitted, body idempotency_key or external_id/order_id is used.
+          schema: { type: string, minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceCreateRequest'
+            examples:
+              order:
+                value:
+                  amount_toman: 250000
+                  external_id: order-2026-000001
+      responses:
+        '201':
+          description: Invoice created and payment details available.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoiceResponse' }
+        '200':
+          description: Idempotent duplicate; original invoice returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoiceResponse' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          description: Provider creation failed, payment details are unavailable, or provider outcome is uncertain.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/merchant/invoices/{id}:
+    get:
+      tags: [Merchant Invoices]
+      operationId: getMerchantInvoice
+      summary: Retrieve one merchant invoice
+      security:
+        - ApiKeyBearer: []
+        - ApiKeyHeader: []
+        - MerchantSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/InvoiceId'
+      responses:
+        '200':
+          description: Merchant invoice.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvoiceResponse' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/merchant/invoices/{id}/refresh:
+    post:
+      tags: [Merchant Invoices]
+      operationId: refreshMerchantInvoice
+      summary: Re-query BluPal and reconcile invoice status
+      description: Recovery endpoint for delayed or missed provider callbacks. This is a read/reconciliation operation; it does not initiate a payment or GRAM transfer.
+      security:
+        - ApiKeyBearer: []
+        - ApiKeyHeader: []
+        - MerchantSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/InvoiceId'
+      responses:
+        '200':
+          description: Reconciliation result and updated invoice.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  result: { type: object }
+                  invoice: { $ref: '#/components/schemas/Invoice' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          description: BluPal status lookup failed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/merchant/balance:
+    get:
+      tags: [Merchant Balance]
+      operationId: getMerchantBalance
+      summary: Read ledger-backed net GRAM balance
+      description: All *_nano balance values are integer strings. This is an internal ledger balance, not an on-chain wallet balance.
+      security:
+        - ApiKeyBearer: []
+        - ApiKeyHeader: []
+        - MerchantSessionCookie: []
+      responses:
+        '200':
+          description: GRAM balance, fee totals and pending manual settlement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalanceResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/merchant/api-keys:
+    get:
+      tags: [Developer Management]
+      operationId: listMerchantApiKeys
+      summary: List API key metadata
+      description: Interactive merchant owner/admin session required. Secret values are never returned.
+      security:
+        - MerchantSessionCookie: []
+      responses:
+        '200':
+          description: Up to 50 API key records.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  api_keys:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        label: { type: string }
+                        key_prefix: { type: string }
+                        scopes_json: { type: string }
+                        last_used_at: { type: [string, 'null'], format: date-time }
+                        expires_at: { type: [string, 'null'], format: date-time }
+                        revoked_at: { type: [string, 'null'], format: date-time }
+                        created_at: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Developer Management]
+      operationId: createMerchantApiKey
+      summary: Create a scoped API key
+      description: Interactive merchant owner/admin session required. The secret is returned once and cannot be retrieved again.
+      security:
+        - MerchantSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreateRequest'
+      responses:
+        '201':
+          description: API key created. Store the secret securely.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiKeyCreateResponse' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/merchant/api-keys/{id}/revoke:
+    post:
+      tags: [Developer Management]
+      operationId: revokeMerchantApiKey
+      summary: Revoke an API key
+      security:
+        - MerchantSessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Key revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  revoked_at: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/merchant/webhooks:
+    get:
+      tags: [Developer Management]
+      operationId: listMerchantWebhooks
+      summary: List webhook endpoints
+      security:
+        - MerchantSessionCookie: []
+      responses:
+        '200':
+          description: Up to 50 endpoint records and delivery counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  webhooks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        label: { type: string }
+                        url: { type: string, format: uri }
+                        events_json: { type: string }
+                        is_active: { type: integer }
+                        created_at: { type: string, format: date-time }
+                        updated_at: { type: string, format: date-time }
+                        delivery_count: { type: integer }
+                        delivered_count: { type: [integer, 'null'] }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Developer Management]
+      operationId: createMerchantWebhook
+      summary: Create a signed webhook endpoint
+      description: Interactive merchant owner/admin session required. URL must be a public HTTPS endpoint. The signing secret is returned once.
+      security:
+        - MerchantSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookCreateRequest'
+      responses:
+        '201':
+          description: Endpoint created and signing secret returned once.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookCreateResponse' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/merchant/webhooks/{id}/rotate:
+    post:
+      tags: [Developer Management]
+      operationId: rotateMerchantWebhookSecret
+      summary: Rotate a webhook signing secret
+      security:
+        - MerchantSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+      responses:
+        '200':
+          description: New signing secret returned once.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  secret: { type: string }
+                  rotated_at: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/merchant/webhooks/{id}/disable:
+    post:
+      tags: [Developer Management]
+      operationId: disableMerchantWebhook
+      summary: Disable a webhook endpoint
+      security:
+        - MerchantSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+      responses:
+        '200':
+          description: Endpoint disabled.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  disabled_at: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/merchant/webhooks/{id}/deliveries:
+    get:
+      tags: [Developer Management]
+      operationId: listMerchantWebhookDeliveries
+      summary: Read webhook delivery history
+      security:
+        - MerchantSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+      responses:
+        '200':
+          description: Latest 50 deliveries for the endpoint.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  deliveries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        event_type: { type: string }
+                        event_id: { type: string, format: uuid }
+                        status: { type: string }
+                        attempts: { type: integer }
+                        next_attempt_at: { type: [string, 'null'], format: date-time }
+                        last_response_code: { type: [integer, 'null'] }
+                        last_error: { type: [string, 'null'] }
+                        created_at: { type: string, format: date-time }
+                        delivered_at: { type: [string, 'null'], format: date-time }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    ApiKeyBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: gp_live
+      description: Merchant API key. Keep it on your server only.
+    ApiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Alternative header for a merchant API key.
+    MerchantSessionCookie:
+      type: apiKey
+      in: cookie
+      name: gp_session
+      description: Interactive Telegram Mini App session. Required for API key and webhook management.
+  parameters:
+    InvoiceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    WebhookId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    BadRequest:
+      description: Request validation failed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Unauthorized:
+      description: Missing, invalid or expired authentication.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Forbidden:
+      description: Authenticated user or API key lacks the required scope or role.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    NotFound:
+      description: Resource not found for the current merchant.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Conflict:
+      description: State conflict, duplicate request or unmet prerequisite.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    ServiceUnavailable:
+      description: Service or upstream integration is not ready or available.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+  schemas:
+    ApiError:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: { type: boolean, const: false }
+        error: { type: string }
+        required_scope: { type: string }
+        min_toman: { type: integer }
+        max_toman: { type: integer }
+        status: { type: string }
+        missing:
+          type: array
+          items: { type: string }
+    Wallet:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        address: { type: string }
+        label: { type: [string, 'null'] }
+        memo: { type: [string, 'null'] }
+        is_default: { type: boolean }
+        status: { type: string, enum: [pending, verified, disabled] }
+        verified_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    WalletCreateRequest:
+      type: object
+      required: [address]
+      properties:
+        address: { type: string, description: Valid TON mainnet friendly or raw workchain-0 address. }
+        label: { type: [string, 'null'], maxLength: 50 }
+        memo: { type: [string, 'null'], maxLength: 128, description: Optional Memo/Comment. }
+    WalletMutationResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        duplicate: { type: boolean }
+        wallet: { $ref: '#/components/schemas/Wallet' }
+    InvoiceCreateRequest:
+      type: object
+      required: [amount_toman]
+      properties:
+        amount_toman:
+          type: integer
+          minimum: 1
+          description: Positive integer Toman amount. Merchant limits and the platform 50,000,000 Toman maximum are enforced at runtime.
+        external_id:
+          type: [string, 'null']
+          maxLength: 100
+          pattern: '^[A-Za-z0-9._:-]+$'
+        order_id:
+          type: [string, 'null']
+          description: Alias for external_id.
+          maxLength: 100
+        idempotency_key:
+          type: [string, 'null']
+          minLength: 8
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:-]+$'
+    Invoice:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        external_id: { type: [string, 'null'] }
+        amount_toman: { type: integer }
+        service_fee_toman: { type: [integer, 'null'] }
+        asset_symbol: { type: string, const: GRAM }
+        network_code: { type: string, const: TON }
+        gram_amount_nano: { type: integer }
+        gross_gram_amount_nano: { type: integer }
+        service_fee_gram_nano: { type: integer }
+        spread_fee_gram_nano: { type: integer }
+        payout_gram_amount_nano: { type: [integer, 'null'] }
+        exchange_fee_gram_nano: { type: integer }
+        withdrawal_fee_gram_nano: { type: integer }
+        network_fee_gram_nano: { type: integer }
+        fiat_payment_fee_gram_nano: { type: integer }
+        network_fee_ton_nano: { type: integer }
+        other_fee_gram_nano: { type: integer }
+        status: { type: string }
+        expires_at: { type: [string, 'null'], format: date-time }
+        quote_expires_at: { type: [string, 'null'], format: date-time }
+        checkout_token: { type: [string, 'null'] }
+        checkout_url: { type: [string, 'null'], format: uri }
+        can_refresh: { type: boolean }
+        card_number: { type: [string, 'null'] }
+        final_amount_irr: { type: [integer, 'null'] }
+        payout_wallet_address: { type: [string, 'null'] }
+        payout_wallet_memo: { type: [string, 'null'] }
+        payout_tx_hash: { type: [string, 'null'] }
+        payout_confirmed_at: { type: [string, 'null'], format: date-time }
+        payout_gram_amount_nano: { type: [integer, 'null'] }
+        paid_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    InvoiceResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        duplicate: { type: boolean }
+        invoice: { $ref: '#/components/schemas/Invoice' }
+    BalanceResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        balance:
+          type: object
+          properties:
+            gross_gram_nano: { type: string, pattern: '^-?\\d+$' }
+            service_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            spread_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            platform_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            merchant_credit_gram_nano: { type: string, pattern: '^\\d+$' }
+            exchange_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            withdrawal_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            network_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            fiat_payment_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            network_fee_ton_nano: { type: string, pattern: '^\\d+$' }
+            other_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            total_operational_fee_gram_nano: { type: string, pattern: '^\\d+$' }
+            settled_gram_nano: { type: string, pattern: '^\\d+$' }
+            net_balance_gram_nano: { type: string, pattern: '^-?\\d+$' }
+            pending_settlement_count: { type: integer }
+            pending_settlement_gram_nano: { type: string, pattern: '^\\d+$' }
+        fee_config:
+          type: object
+          properties:
+            service_fee_ppm: { type: integer }
+            spread_ppm: { type: integer }
+        settlement_mode: { type: string, const: manual }
+    ApiKeyCreateRequest:
+      type: object
+      required: [label]
+      properties:
+        label: { type: string, minLength: 2, maxLength: 60 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [invoices:read, invoices:create, wallets:read, wallets:write]
+        expires_in_days: { type: integer, minimum: 1, maximum: 365, default: 90 }
+    ApiKeyCreateResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        api_key:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            label: { type: string }
+            key_prefix: { type: string }
+            scopes:
+              type: array
+              items: { type: string }
+            expires_at: { type: string, format: date-time }
+            created_at: { type: string, format: date-time }
+        secret:
+          type: string
+          description: Full API key. Returned once only.
+    WebhookCreateRequest:
+      type: object
+      required: [label, url, events]
+      properties:
+        label: { type: string, minLength: 2, maxLength: 80 }
+        url: { type: string, format: uri, description: Public HTTPS hostname on port 443. Redirects and local/IP-literal hosts are rejected. }
+        events:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+              - invoice.created
+              - invoice.payment_confirmed
+              - invoice.payment_review
+              - invoice.expired
+              - invoice.gram_sent
+    WebhookCreateResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        webhook:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            label: { type: string }
+            url: { type: string, format: uri }
+            events:
+              type: array
+              items: { type: string }
+            is_active: { type: boolean }
+            created_at: { type: string, format: date-time }
+        secret:
+          type: string
+          description: Signing secret. Returned once only.
