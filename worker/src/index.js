@@ -97,8 +97,8 @@ async function adminSaveIntegrationConfig(request,env){
  const nextBlupalKey=String(next.BLUPAL_API_KEY||"");
  const nextBlupalTestInvoiceId=String(next.BLUPAL_TEST_INVOICE_ID||"");
  if(nextBlupalKey!==previousBlupalKey || nextBlupalTestInvoiceId!==previousBlupalTestInvoiceId){
-  delete next.BLUPAL_LIVE_API_VERIFIED_AT;
-  updatedFields.push("BLUPAL_LIVE_API_VERIFIED_AT");
+  for(const field of ["BLUPAL_LIVE_API_VERIFIED_AT","BLUPAL_LAST_TEST_STATUS","BLUPAL_LAST_TEST_AT","BLUPAL_LAST_TEST_MODE","BLUPAL_LAST_TEST_INVOICE_STATUS","BLUPAL_LAST_TEST_ERROR"])delete next[field];
+  updatedFields.push("BLUPAL_LIVE_API_VERIFIED_AT","BLUPAL_LAST_TEST_STATUS","BLUPAL_LAST_TEST_AT");
  }
  if(next.BLUPAL_TEST_INVOICE_ID&&!/^[0-9]{1,20}$/.test(String(next.BLUPAL_TEST_INVOICE_ID)))return json({ok:false,error:"invalid_blupal_test_invoice_id"},400);
  if(next.BANK_PROVIDER&&!["zibal","custom"].includes(String(next.BANK_PROVIDER).toLowerCase()))return json({ok:false,error:"invalid_bank_provider"},400);
@@ -190,10 +190,20 @@ function safeUser(user) {
     language_code: user.language_code, role: user.role
   };
 }
+function sessionTokenFromRequest(request) {
+  const authorization = String(request.headers.get("Authorization") || "").trim();
+  const bearer = authorization.match(/^Bearer\s+([a-f0-9]{64})$/i);
+  if (bearer) return bearer[1].toLowerCase();
+  if (authorization && !/^Bearer(?:\s+cookie)?$/i.test(authorization)) return "";
+  const cookieHeader = String(request.headers.get("Cookie") || "");
+  const cookie = cookieHeader.split(";").map((part) => part.trim()).find((part) => part.startsWith("gp_session="));
+  const token = cookie ? cookie.slice("gp_session=".length) : "";
+  return /^[a-f0-9]{64}$/i.test(token) ? token.toLowerCase() : "";
+}
 async function getSessionUser(request, env) {
-  const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+([a-f0-9]{64})$/i);
-  if (!match) return null;
-  const tokenHash = await sha256(match[1]);
+  const token = sessionTokenFromRequest(request);
+  if (!token) return null;
+  const tokenHash = await sha256(token);
   const now = new Date().toISOString();
   const user = await env.DB.prepare(
     "SELECT u.id,u.telegram_id,u.username,u.first_name,u.last_name,u.language_code,u.role,u.status,s.expires_at " +
@@ -400,7 +410,18 @@ async function telegramLogin(request, env) {
   const expiresAt = new Date(Date.now() + SESSION_TTL * 1000).toISOString();
   await env.DB.prepare("INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)")
     .bind(await sha256(token), user.id, expiresAt, now).run();
-  return json({ ok: true, token, expires_at: expiresAt, user: safeUser(user) });
+  return json({ ok: true, token, expires_at: expiresAt, user: safeUser(user) }, 200, {
+    "set-cookie": `gp_session=${token}; Max-Age=${SESSION_TTL}; Path=/; Secure; HttpOnly; SameSite=Lax`
+  });
+}
+async function telegramLogout(request, env) {
+  const token = sessionTokenFromRequest(request);
+  if (token) {
+    await env.DB.prepare("DELETE FROM auth_sessions WHERE token_hash=?").bind(await sha256(token)).run();
+  }
+  return json({ ok: true }, 200, {
+    "set-cookie": "gp_session=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax"
+  });
 }
 async function telegramWebhook(request, env) {
   if (!env.TELEGRAM_WEBHOOK_SECRET) return json({ ok: false, error: "telegram_webhook_not_configured" }, 503);
@@ -1498,6 +1519,11 @@ function integrationReadiness(env) {
   const blupalLiveSwitch = String(env.BLUPAL_LIVE_PAYMENTS_ENABLED || "").toLowerCase() === "true";
   const blupalLiveApiVerifiedAt = String(env.BLUPAL_LIVE_API_VERIFIED_AT || "").trim();
   const blupalLiveApiVerified = Boolean(blupalLiveApiVerifiedAt && Number.isFinite(Date.parse(blupalLiveApiVerifiedAt)));
+  const blupalLastTestStatus = String(env.BLUPAL_LAST_TEST_STATUS || "").trim();
+  const blupalLastTestAt = String(env.BLUPAL_LAST_TEST_AT || "").trim();
+  const blupalLastTestMode = String(env.BLUPAL_LAST_TEST_MODE || "").trim();
+  const blupalLastTestInvoiceStatus = String(env.BLUPAL_LAST_TEST_INVOICE_STATUS || "").trim();
+  const blupalLastTestError = String(env.BLUPAL_LAST_TEST_ERROR || "").trim();
   const canCreateInvoices = blupal.configured && blupalLiveSwitch && blupalLiveApiVerified && bitpinApiBaseValid && marketSymbolValid;
   const treasuryRpcConfigured = Boolean(String(env.TON_RPC_URL || DEFAULT_TON_RPC_URL).trim());
   const manualSettlementEnabled = true;
@@ -1527,6 +1553,11 @@ function integrationReadiness(env) {
       live_switch_enabled: blupalLiveSwitch,
       live_api_verified: blupalLiveApiVerified,
       live_api_verified_at: blupalLiveApiVerifiedAt || null,
+      last_test_status: blupalLastTestStatus || null,
+      last_test_at: blupalLastTestAt || null,
+      last_test_mode: blupalLastTestMode || null,
+      last_test_invoice_status: blupalLastTestInvoiceStatus || null,
+      last_test_error: blupalLastTestError || null,
       can_create_invoices: canCreateInvoices
     },
     bitpin: {
@@ -1652,6 +1683,25 @@ async function adminIntegrations(request, env) {
   if (auth.response) return auth.response;
   return json({ ok: true, integrations: integrationReadiness(env) });
 }
+async function persistBlupalTestState(env, status, details = {}) {
+  const checkedAt = new Date().toISOString();
+  try {
+    const storedConfig = await readStoredIntegrationConfig(env);
+    storedConfig.BLUPAL_LAST_TEST_STATUS = String(status || "").slice(0, 60);
+    storedConfig.BLUPAL_LAST_TEST_AT = checkedAt;
+    if (details.mode) storedConfig.BLUPAL_LAST_TEST_MODE = String(details.mode).slice(0, 20);
+    else delete storedConfig.BLUPAL_LAST_TEST_MODE;
+    if (details.invoice_status) storedConfig.BLUPAL_LAST_TEST_INVOICE_STATUS = String(details.invoice_status).slice(0, 20);
+    else delete storedConfig.BLUPAL_LAST_TEST_INVOICE_STATUS;
+    if (details.error) storedConfig.BLUPAL_LAST_TEST_ERROR = String(details.error).replace(/[^a-z0-9_-]/gi, "").slice(0, 100);
+    else delete storedConfig.BLUPAL_LAST_TEST_ERROR;
+    if (status === "connected") storedConfig.BLUPAL_LIVE_API_VERIFIED_AT = checkedAt;
+    await writeStoredIntegrationConfig(env, storedConfig);
+  } catch (error) {
+    console.warn("GRAM_PAY_BLUPAL_TEST_STATE_SAVE_FAILED", String(error?.message || "unknown").slice(0, 80));
+  }
+  return checkedAt;
+}
 async function adminTestIntegration(request, env) {
   const auth = await adminOnly(request, env);
   if (auth.response) return auth.response;
@@ -1707,7 +1757,8 @@ async function adminTestIntegration(request, env) {
   if (provider === "blupal") {
     const credentials = blupalCredentialStatus(env);
     if (!credentials.configured) {
-      return json({ ok: false, provider, status: "credentials_missing", key_mode: credentials.key_mode }, 409);
+      const checkedAt = await persistBlupalTestState(env, "credentials_missing");
+      return json({ ok: false, provider, status: "credentials_missing", key_mode: credentials.key_mode, checked_at: checkedAt }, 409);
     }
     const invoice = await env.DB.prepare(
       "SELECT blupal_invoice_id FROM invoices WHERE payment_provider='blupal' AND blupal_invoice_id IS NOT NULL ORDER BY created_at DESC LIMIT 1"
@@ -1718,37 +1769,41 @@ async function adminTestIntegration(request, env) {
     if (!invoiceId) {
       try {
         await getBlupalInvoice(env, "0");
+        const checkedAt = await persistBlupalTestState(env, "credentials_saved_unverified", { mode: "not_verified" });
+        return json({
+          ok: false, provider, status: "credentials_saved_unverified", checked_at: checkedAt,
+          message: "No existing BluPal invoice ID is available for a read-only API check. No test invoice was created."
+        }, 409);
       } catch (error) {
         const code = String(error?.code || "");
         if (code === "blupal_not_found" || /^blupal_http_404_/.test(code)) {
+          const checkedAt = await persistBlupalTestState(env, "endpoint_reachable_no_invoice", { mode: "not_verified" });
           return json({
             ok: true, provider, status: "endpoint_reachable_no_invoice",
-            read_only: true, mode: "not_verified",
-            message: "BluPal API endpoint responded with not_found for a non-existent invoice ID. No payment invoice was created; configure an existing Live invoice ID to verify invoice mode."
+            read_only: true, mode: "not_verified", checked_at: checkedAt,
+            message: "BluPal responded to a read-only invoice lookup, but no real Live invoice ID is configured. Live mode remains unverified."
           });
         }
         const authenticationFailed = /http_(401|403)/.test(code);
+        const status = authenticationFailed ? "authentication_failed" : "unreachable";
+        const checkedAt = await persistBlupalTestState(env, status, { error: code || "blupal_provider_unavailable" });
         return json({
-          ok: false, provider,
-          status: authenticationFailed ? "authentication_failed" : "unreachable",
+          ok: false, provider, status, checked_at: checkedAt,
           error: code || "blupal_provider_unavailable"
         }, authenticationFailed ? 401 : 502);
       }
-      return json({
-        ok: false, provider, status: "credentials_saved_unverified",
-        message: "No existing BluPal invoice ID is available for a read-only API check. No test invoice was created."
-      }, 409);
     }
     if (!/^[0-9]{1,20}$/.test(invoiceId)) {
-      return json({ ok: false, provider, status: "invalid_reference", error: "blupal_invalid_invoice_id" }, 400);
+      const checkedAt = await persistBlupalTestState(env, "invalid_reference", { error: "blupal_invalid_invoice_id" });
+      return json({ ok: false, provider, status: "invalid_reference", checked_at: checkedAt, error: "blupal_invalid_invoice_id" }, 400);
     }
     try {
       const result = await getBlupalInvoice(env, invoiceId);
       if (result.mode !== "live") throw new BlupalApiError("blupal_invoice_mode_mismatch", 502, false);
-      const verifiedAt = new Date().toISOString();
-      const storedConfig = await readStoredIntegrationConfig(env);
-      storedConfig.BLUPAL_LIVE_API_VERIFIED_AT = verifiedAt;
-      await writeStoredIntegrationConfig(env,storedConfig);
+      const verifiedAt = await persistBlupalTestState(env, "connected", {
+        mode: result.mode,
+        invoice_status: result.status
+      });
       return json({
         ok: true, provider, status: "connected", read_only: true,
         invoice_source: invoiceSource,
@@ -1758,10 +1813,11 @@ async function adminTestIntegration(request, env) {
     } catch (error) {
       const code = String(error?.code || "blupal_provider_unavailable").slice(0, 100);
       const authenticationFailed = /http_(401|403)/.test(code);
-      return json({
-        ok: false, provider, status: authenticationFailed ? "authentication_failed" : "unreachable",
-        error: code
-      }, authenticationFailed ? 401 : 502);
+      const invoiceNotFound = code === "blupal_not_found" || /^blupal_http_404_/.test(code);
+      const status = authenticationFailed ? "authentication_failed" : invoiceNotFound ? "invoice_not_found" : "unreachable";
+      const checkedAt = await persistBlupalTestState(env, status, { error: code });
+      return json({ ok: false, provider, status, error: code, checked_at: checkedAt },
+        authenticationFailed ? 401 : invoiceNotFound ? 404 : 502);
     }
   }
 
@@ -1842,6 +1898,9 @@ async function route(request, env) {
       console.warn("GRAM_PAY_PUBLIC_MARKET_UNAVAILABLE", reason);
       return json({ ok: false, error: reason, source: "bitpin" }, 503);
     }
+  }
+  if (method === "POST" && path === "/api/v1/auth/logout") {
+    return await telegramLogout(request, env);
   }
   if (method === "POST" && path === "/api/v1/auth/telegram") {
     try { return await telegramLogin(request, env); }
