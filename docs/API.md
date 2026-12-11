@@ -71,6 +71,7 @@ Wallet addresses are validated as mainnet TON addresses. Memo/Comment is optiona
 | Method | Path | Access | Purpose |
 |---|---|---|---|
 | GET | `/api/v1/merchant/invoices` | Merchant session or `invoices:read` key | List invoices and current invoice-creation availability |
+| GET | `/api/v1/merchant/balance` | Merchant session or `invoices:read` key | Read net GRAM balance and the ledger-backed fee breakdown |
 | GET | `/api/v1/merchant/invoices/{id}` | Merchant session or `invoices:read` key | Retrieve one invoice and its GRAM PAY checkout URL |
 | POST | `/api/v1/merchant/invoices` | Owner/admin/finance session or `invoices:create` key | Create a BluPal collection invoice and GRAM PAY checkout token |
 | POST | `/api/v1/merchant/invoices/{id}/refresh` | Merchant session or `invoices:read` key | Re-query provider status |
