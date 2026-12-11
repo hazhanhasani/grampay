@@ -57,12 +57,12 @@ export async function getGramMarketQuote(env) {
   const symbol = String(env.BITPIN_MARKET_SYMBOL || "GRAM_IRT").trim().toUpperCase().replace("/", "_");
   if (!/^[A-Z0-9]+_[A-Z0-9]+$/.test(symbol)) throw new Error("bitpin_invalid_market_symbol");
 
-  let lastNetworkError = null;
+  let lastRetryableError = null;
   for (const base of baseUrlCandidates(env)) {
     try {
       const marketsPayload = await getJson(base + "/api/v1/mkt/markets/");
       const markets = Array.isArray(marketsPayload) ? marketsPayload : Array.isArray(marketsPayload?.results) ? marketsPayload.results : [];
-      const market = markets.find(item => String(item?.symbol || "").toUpperCase() === symbol);
+      const market = markets.find(item => String(item?.symbol || item?.code || item?.market_symbol || "").toUpperCase() === symbol);
       if (!market) throw new Error("bitpin_gram_market_not_listed");
       if (market.tradable === false || market.suspended === true) throw new Error("bitpin_gram_market_suspended");
 
@@ -78,8 +78,8 @@ export async function getGramMarketQuote(env) {
         symbol,
         asset_symbol: "GRAM",
         network_code: "TON",
-        quote_currency: String(market.quote || "IRT"),
-        market_name: String(market.name || "GRAM/IRT"),
+        quote_currency: String(market.quote || market.currency2?.code || market.quote_currency || "IRT"),
+        market_name: String(market.name || market.title_fa || market.title || "GRAM/IRT"),
         buy_price: String(ask[0]),
         sell_price: String(bid[0]),
         buy_depth: String(ask[1]),
@@ -88,12 +88,13 @@ export async function getGramMarketQuote(env) {
         observed_at: new Date().toISOString()
       };
     } catch (error) {
-      if (String(error?.message || "").startsWith("bitpin_network_unavailable")) {
-        lastNetworkError = error;
+      const reason = String(error?.message || "");
+      if (reason.startsWith("bitpin_network_unavailable") || /^bitpin_http_(?:429|5\d{2})$/.test(reason)) {
+        lastRetryableError = error;
         continue;
       }
       throw error;
     }
   }
-  throw lastNetworkError || new Error("bitpin_network_unavailable");
+  throw lastRetryableError || new Error("bitpin_network_unavailable");
 }
