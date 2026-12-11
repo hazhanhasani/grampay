@@ -692,16 +692,49 @@ async function createMerchantWallet(request, env) {
   return json({ ok: true, duplicate, wallet: safeWalletView(wallet) }, existing ? 200 : 201);
 }
 async function publicInvoiceDetails(env, token) {
-  const invoice = await env.DB.prepare(
-    "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.quote_expires_at," +
+  const selectSql =
+    "SELECT i.id,i.merchant_id,i.price_quote_id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.quote_expires_at," +
+    "i.blupal_invoice_id,i.blupal_amount_irr,i.blupal_mode,i.blupal_status,i.blupal_last_checked_at,i.blupal_transaction_id,i.paid_at,i.payment_provider_error," +
     "i.blupal_card_number,i.blupal_final_amount_irr,i.payout_wallet_address,i.payout_wallet_memo,i.created_at," +
     "mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,m.display_name AS merchant_name " +
     "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id " +
-    "WHERE i.public_token=? AND i.payment_provider='blupal' LIMIT 1"
-  ).bind(token).first();
+    "WHERE i.public_token=? AND i.payment_provider='blupal' LIMIT 1";
+  let invoice = await env.DB.prepare(selectSql).bind(token).first();
   if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
+
+  // Recover a provider-created invoice whose POST response was rejected only
+  // because its final amount included a provider fee. Revalidate it with
+  // BluPal's authenticated GET endpoint before making the card payable.
   const now = Date.now();
-  const quoteExpired = invoice.quote_expires_at && Date.parse(invoice.quote_expires_at) <= now;
+  const quoteStillValid = invoice.quote_expires_at && Date.parse(invoice.quote_expires_at) > now;
+  const recoverableCreate = invoice.status === "under_review" &&
+    String(invoice.payment_provider_error || "").startsWith("blupal_invalid_invoice_create_response") &&
+    /^\d{1,20}$/.test(String(invoice.blupal_invoice_id || "")) &&
+    /^\d{16}$/.test(String(invoice.blupal_card_number || "")) &&
+    Number(invoice.blupal_amount_irr) === Number(invoice.amount_toman) * 10 &&
+    quoteStillValid && !invoice.paid_at && !invoice.blupal_transaction_id;
+  if (recoverableCreate) {
+    const checkedAt = new Date(now).toISOString();
+    const retryBefore = new Date(now - 15000).toISOString();
+    const claim = await env.DB.prepare(
+      "UPDATE invoices SET blupal_last_checked_at=? WHERE id=? AND status='under_review' " +
+      "AND payment_provider_error LIKE 'blupal_invalid_invoice_create_response%' " +
+      "AND blupal_invoice_id=? AND paid_at IS NULL AND blupal_transaction_id IS NULL " +
+      "AND quote_expires_at>? AND (blupal_last_checked_at IS NULL OR blupal_last_checked_at<=?)"
+    ).bind(checkedAt,invoice.id,invoice.blupal_invoice_id,checkedAt,retryBefore).run();
+    if (Number(claim.meta?.changes || 0) > 0) {
+      try {
+        const providerStatus = await getBlupalInvoice(env, invoice.blupal_invoice_id);
+        await reconcileBlupalInvoice(env, { ...invoice, blupal_last_checked_at: checkedAt }, providerStatus);
+      } catch (error) {
+        console.warn("GRAM_PAY_PUBLIC_INVOICE_RECOVERY_RETRY", invoice.id,
+          String(error?.code || error?.message || "provider_status_unavailable").slice(0, 100));
+      }
+      invoice = await env.DB.prepare(selectSql).bind(token).first();
+    }
+  }
+
+  const quoteExpired = invoice.quote_expires_at && Date.parse(invoice.quote_expires_at) <= Date.now();
   let status = "unavailable";
   if (invoice.status === "waiting_for_bank") status = quoteExpired ? "expired" : "pending";
   else if (["bank_confirmed","asset_acquired","credited","batched","payout_pending","completed"].includes(invoice.status)) status = "paid";
@@ -1334,9 +1367,11 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
   const providerAmount = Number(providerStatus.amount_irr);
   const providerFinalAmount = Number(providerStatus.final_amount_irr);
   const expectedAmount = Number(invoice.blupal_amount_irr);
+  // This value comes from BluPal's authenticated GET invoice endpoint.
+  // Some Live invoices include the provider's transaction fee in final_amount,
+  // so only the documented +999 suffix is not a sufficient upper-bound check.
   const providerFinalAmountValid = Number.isSafeInteger(providerFinalAmount) &&
-    providerFinalAmount >= expectedAmount &&
-    providerFinalAmount <= expectedAmount + 999;
+    providerFinalAmount >= expectedAmount;
   const exactAmounts = Number.isSafeInteger(providerAmount) &&
     providerAmount === expectedAmount &&
     providerFinalAmountValid &&
