@@ -142,7 +142,7 @@ All admin routes require a Telegram-authenticated session whose role is `admin`.
 | POST | `/api/v1/admin/telegram/webhook` | Register secure webhook, Mini App menu button and bot commands |
 | GET | `/api/v1/admin/merchants` | Merchant directory |
 | GET | `/api/v1/admin/invoices` | Invoice directory, payout destination and manual transfer status |
-| POST | `/api/v1/admin/invoices/{id}/manual-payout` | Record a TON transaction hash after an operator manually sends GRAM to the snapshotted destination |
+| POST | `/api/v1/admin/invoices/{id}/manual-payout` | Record the actual manual transfer, exchange/withdrawal/network fees and net GRAM sent to the snapshotted destination |
 | GET | `/api/v1/admin/bank-transactions` | Bank transaction feed |
 | GET | `/api/v1/admin/settlements` | Settlement batch directory |
 | GET | `/api/v1/admin/audit-logs` | Audit event feed |
@@ -168,3 +168,30 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields and rej
 - No Bitpin private API key or secret is required or used.
 - The provider's payment webhook never changes invoice state by itself; the Worker performs a server-side invoice status lookup first.
 - Admin access requires the numeric Telegram user ID to be configured in the Worker secret `ADMIN_TELEGRAM_IDS`.
+
+
+## Merchant GRAM balance and manual settlement costs
+
+`GET /api/v1/merchant/balance` requires the `invoices:read` scope and returns the signed ledger balance in nano-GRAM together with gross quoted GRAM, GRAM PAY service-fee and spread equivalents, actual exchange/withdrawal/network/other fees recorded by an administrator, net GRAM sent, and confirmed invoices still awaiting manual settlement.
+
+All GRAM amounts in the response are integer nano-GRAM strings. The displayed net balance is derived from posted double-entry ledger transactions; it is not inferred from the invoice list.
+
+The admin manual payout endpoint accepts decimal GRAM values with up to 9 fractional digits:
+
+```json
+{
+  "tx_hash": "TON_TRANSACTION_HASH",
+  "exchange_fee_gram": "0.001",
+  "withdrawal_fee_gram": "0.002",
+  "network_fee_gram": "0.0005",
+  "network_fee_ton": "0.003",
+  "other_fee_gram": "0",
+  "notes": "Actual fees confirmed from the exchange and TON transfer"
+}
+```
+
+- The operator must enter the GRAM-equivalent amount of each fee that is deducted from the merchant's GRAM balance.
+- `network_fee_ton` is an additional audit value in TON. If it is non-zero, `network_fee_gram` must also contain the GRAM equivalent to deduct.
+- The amount recorded as `manual_payouts.gram_amount_nano` and sent to the merchant wallet is the invoice's merchant amount after GRAM PAY service fee/spread and after the entered operational fees.
+- GRAM PAY service fee and spread are already reflected in the invoice quote and are not deducted a second time during payout.
+- Bitpin remains public market-data-only. The Worker does not place Bitpin orders or initiate TON transfers.
