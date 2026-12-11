@@ -19,14 +19,14 @@ button{font:inherit;cursor:pointer}
 button:focus-visible{outline:3px solid rgba(23,168,115,.35);outline-offset:3px}
 .shell{position:relative;z-index:1;width:min(100%,560px);margin:auto}
 .brand-wrap{display:grid;justify-items:center;margin:0 auto 23px}
-.brand{display:flex;align-items:center;justify-content:center;gap:12px;color:var(--deep);font-size:25px;font-weight:950;letter-spacing:.055em;line-height:1}
+.brand{display:flex;align-items:center;justify-content:center;gap:12px;direction:ltr;color:var(--deep);font-size:25px;font-weight:950;letter-spacing:.055em;line-height:1}
 .brand-mark{width:52px;height:52px;display:grid;place-items:center;border-radius:17px;background:linear-gradient(145deg,#20c486,#08734e 72%);box-shadow:0 9px 24px rgba(8,123,86,.23);color:white;font-size:30px;font-weight:950}
 .brand-mark span{transform:translateY(-1px)}
 .tagline{display:flex;align-items:center;justify-content:center;gap:12px;margin:12px 0 0;color:#6e8178;font-size:12px;font-weight:700;letter-spacing:.015em}
 .tagline:before,.tagline:after{content:"";width:38px;height:1px;background:#b8d7c6}
 .card{position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.92);border-radius:31px;padding:24px 24px 20px;background:rgba(255,255,255,.96);box-shadow:var(--shadow);backdrop-filter:blur(14px)}
 .card:before{content:"";position:absolute;inset:0 0 auto;height:5px;background:linear-gradient(90deg,#24bb81,#0c7953,#b5e8cd)}
-.topline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:22px}
+.topline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:22px;direction:ltr}.secure{direction:rtl}
 .secure{display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px;font-weight:850}
 .secure svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .lang{min-width:55px;height:42px;border:1px solid var(--line);border-radius:14px;background:#fff;color:var(--ink);font-size:13px;font-weight:750;box-shadow:0 3px 9px rgba(20,50,35,.035)}
@@ -37,7 +37,7 @@ button:focus-visible{outline:3px solid rgba(23,168,115,.35);outline-offset:3px}
 .title{margin:0;color:#15231d;font-size:clamp(21px,5vw,27px);font-weight:950;line-height:1.55}
 .merchant{display:flex;align-items:center;gap:8px;margin:5px 0 0;color:var(--muted);font-size:13px;font-weight:650;overflow-wrap:anywhere}
 .merchant svg{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.amount-card{position:relative;isolation:isolate;overflow:hidden;min-height:146px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:22px 23px;margin-bottom:15px;border:1px solid rgba(30,184,122,.35);border-radius:25px;background:linear-gradient(115deg,#159a68 0%,#08794f 46%,#063b2b 100%);box-shadow:0 13px 26px rgba(5,93,59,.18);color:#fff}
+.amount-card{position:relative;isolation:isolate;overflow:hidden;min-height:146px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:22px 23px;margin-bottom:15px;direction:ltr;border:1px solid rgba(30,184,122,.35);border-radius:25px;background:linear-gradient(115deg,#159a68 0%,#08794f 46%,#063b2b 100%);box-shadow:0 13px 26px rgba(5,93,59,.18);color:#fff}
 .amount-card:before{content:"";position:absolute;z-index:-1;width:310px;height:180px;left:-65px;bottom:-115px;border:1px solid rgba(177,255,215,.27);border-radius:50%;box-shadow:0 0 0 16px rgba(177,255,215,.035),0 0 0 34px rgba(177,255,215,.025)}
 .amount-card:after{content:"";position:absolute;z-index:-1;width:230px;height:230px;right:-125px;top:-170px;border-radius:50%;background:rgba(255,255,255,.10);filter:blur(1px)}
 .amount-art{flex:none;width:116px;height:94px;display:grid;place-items:center;opacity:.98}
