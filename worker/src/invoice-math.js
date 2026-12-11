@@ -1,6 +1,6 @@
 export function parseDecimalScaled(value, scale, roundUp = false) {
   const raw = String(value ?? "").trim();
-  const match = raw.match(/^(\\d+)(?:\\.(\\d+))?$/);
+  const match = raw.match(/^(\d+)(?:\.(\d+))?$/);
   if (!match) throw new Error("invalid_market_price");
   if (!Number.isInteger(scale) || scale < 0 || scale > 18) throw new Error("invalid_price_scale");
   const factor = 10n ** BigInt(scale);
