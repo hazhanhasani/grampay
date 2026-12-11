@@ -6,6 +6,7 @@ import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 import { isValidTelegramBotToken, classifyTonRpcFailure } from "./integration-helpers.js";
 import { parseDecimalScaled, calculateGramNano } from "./invoice-math.js";
+import { buildInvoiceGramBreakdown, buildPayoutBreakdown, parseGramAmountToNano } from "./ledger-math.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 24 * 60 * 60;
@@ -607,6 +608,100 @@ function ceilDiv(numerator, denominator) {
   if (denominator <= 0n) throw new Error("invalid_divisor");
   return (numerator + denominator - 1n) / denominator;
 }
+
+async function ensureLedgerAccount(env, definition) {
+  let row = await env.DB.prepare("SELECT id,owner_type,owner_id,asset_code FROM ledger_accounts WHERE account_code=? LIMIT 1")
+    .bind(definition.accountCode).first();
+  if (!row) {
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO ledger_accounts(id,account_code,owner_type,owner_id,asset_code,description) VALUES(?,?,?,?,?,?)"
+    ).bind(crypto.randomUUID(),definition.accountCode,definition.ownerType,definition.ownerId,"GRAM",definition.description).run();
+    row = await env.DB.prepare("SELECT id,owner_type,owner_id,asset_code FROM ledger_accounts WHERE account_code=? LIMIT 1")
+      .bind(definition.accountCode).first();
+  }
+  if (!row || row.owner_type !== definition.ownerType || row.owner_id !== definition.ownerId || row.asset_code !== "GRAM") {
+    throw new Error("ledger_account_configuration_conflict");
+  }
+  return row.id;
+}
+
+async function ensureMerchantLedgerAccounts(env, merchantId) {
+  const definitions = [
+    { key: "merchantAvailable", accountCode: "merchant_gram_available_" + merchantId, ownerType: "merchant", ownerId: merchantId, description: "Merchant net GRAM balance" },
+    { key: "treasury", accountCode: "system_gram_treasury", ownerType: "system", ownerId: "treasury", description: "GRAM held for merchant settlement" },
+    { key: "serviceFeeRevenue", accountCode: "system_gram_service_fee_revenue", ownerType: "system", ownerId: "platform", description: "GRAM PAY service fee revenue" },
+    { key: "spreadRevenue", accountCode: "system_gram_spread_revenue", ownerType: "system", ownerId: "platform", description: "GRAM PAY pricing spread revenue" },
+    { key: "exchangeFeeExpense", accountCode: "system_gram_exchange_fee_expense", ownerType: "system", ownerId: "expenses", description: "Merchant exchange fee expense" },
+    { key: "withdrawalFeeExpense", accountCode: "system_gram_withdrawal_fee_expense", ownerType: "system", ownerId: "expenses", description: "Merchant exchange withdrawal fee expense" },
+    { key: "networkFeeExpense", accountCode: "system_gram_network_fee_expense", ownerType: "system", ownerId: "expenses", description: "Merchant TON network fee expense" },
+    { key: "otherFeeExpense", accountCode: "system_gram_other_fee_expense", ownerType: "system", ownerId: "expenses", description: "Other merchant settlement expenses" }
+  ];
+  const accounts = {};
+  for (const definition of definitions) {
+    accounts[definition.key] = await ensureLedgerAccount(env, definition);
+  }
+  return accounts;
+}
+
+function ledgerPostingStatements(env, options) {
+  const entries = (options.entries || []).filter(entry => BigInt(entry.amount) !== 0n);
+  const total = entries.reduce((sum, entry) => sum + BigInt(entry.amount), 0n);
+  if (total !== 0n) throw new Error("unbalanced_ledger_transaction");
+  const guardSql = options.guardSql || "1=1";
+  const guardBinds = options.guardBinds || [];
+  const statements = [
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO ledger_transactions(id,idempotency_key,reference_type,reference_id,status,description,created_at) " +
+      "SELECT ?,?,?,?,'posted',?,? WHERE " + guardSql
+    ).bind(options.transactionId || crypto.randomUUID(),options.idempotencyKey,options.referenceType,options.referenceId,
+      options.description,options.createdAt,...guardBinds)
+  ];
+  for (const entry of entries) {
+    const amount = Number(entry.amount);
+    if (!Number.isSafeInteger(amount) || amount === 0) throw new Error("ledger_amount_out_of_range");
+    statements.push(env.DB.prepare(
+      "INSERT OR IGNORE INTO ledger_entries(id,ledger_transaction_id,ledger_account_id,asset_code,amount_minor,created_at) " +
+      "SELECT ?,lt.id,?,'GRAM',?,? FROM ledger_transactions lt " +
+      "WHERE lt.idempotency_key=? AND lt.status='posted' AND " + guardSql
+    ).bind(crypto.randomUUID(),entry.accountId,amount,options.createdAt,options.idempotencyKey,...guardBinds));
+  }
+  return statements;
+}
+
+async function ensureInvoiceGramBreakdown(env, invoice) {
+  const net = BigInt(invoice.gram_amount_nano || 0);
+  const storedGross = BigInt(invoice.gross_gram_amount_nano || 0);
+  const storedService = BigInt(invoice.service_fee_gram_nano || 0);
+  const storedSpread = BigInt(invoice.spread_fee_gram_nano || 0);
+  if (storedGross > 0n) {
+    if (storedGross !== net + storedService + storedSpread) throw new Error("invoice_gram_breakdown_mismatch");
+    return { grossGramNano: storedGross, serviceFeeGramNano: storedService, spreadFeeGramNano: storedSpread, netGramNano: net };
+  }
+  const quote = invoice.price_quote_id ? await env.DB.prepare(
+    "SELECT reference_price_toman_micro,locked_price_toman_micro FROM price_quotes WHERE id=? LIMIT 1"
+  ).bind(invoice.price_quote_id).first() : null;
+  if (!quote || !quote.reference_price_toman_micro || !quote.locked_price_toman_micro) {
+    return { grossGramNano: net, serviceFeeGramNano: 0n, spreadFeeGramNano: 0n, netGramNano: net };
+  }
+  const breakdown = buildInvoiceGramBreakdown(
+    invoice.amount_toman,invoice.service_fee_toman || 0,
+    quote.reference_price_toman_micro,quote.locked_price_toman_micro,invoice.gram_amount_nano
+  );
+  for (const value of [breakdown.grossGramNano,breakdown.serviceFeeGramNano,breakdown.spreadFeeGramNano]) {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("invoice_gram_amount_out_of_range");
+  }
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE price_quotes SET gross_gram_amount_nano=?,service_fee_gram_nano=?,spread_fee_gram_nano=? " +
+      "WHERE id=? AND gross_gram_amount_nano=0"
+    ).bind(Number(breakdown.grossGramNano),Number(breakdown.serviceFeeGramNano),Number(breakdown.spreadFeeGramNano),invoice.price_quote_id),
+    env.DB.prepare(
+      "UPDATE invoices SET gross_gram_amount_nano=?,service_fee_gram_nano=?,spread_fee_gram_nano=? " +
+      "WHERE id=? AND gross_gram_amount_nano=0"
+    ).bind(Number(breakdown.grossGramNano),Number(breakdown.serviceFeeGramNano),Number(breakdown.spreadFeeGramNano),invoice.id)
+  ]);
+  return breakdown;
+}
 function safeWalletView(row) {
   if (!row) return null;
   return {
@@ -806,6 +901,15 @@ function safeInvoiceView(row) {
     asset_symbol: row.asset_symbol,
     network_code: row.network_code,
     gram_amount_nano: row.gram_amount_nano,
+    gross_gram_amount_nano: Number(row.gross_gram_amount_nano || 0) > 0 ? row.gross_gram_amount_nano : row.gram_amount_nano,
+    service_fee_gram_nano: row.service_fee_gram_nano || 0,
+    spread_fee_gram_nano: row.spread_fee_gram_nano || 0,
+    payout_gram_amount_nano: row.payout_gram_amount_nano ?? null,
+    exchange_fee_gram_nano: row.exchange_fee_gram_nano || 0,
+    withdrawal_fee_gram_nano: row.withdrawal_fee_gram_nano || 0,
+    network_fee_gram_nano: row.network_fee_gram_nano || 0,
+    network_fee_ton_nano: row.network_fee_ton_nano || 0,
+    other_fee_gram_nano: row.other_fee_gram_nano || 0,
     status: row.status,
     expires_at: row.expires_at,
     quote_expires_at: row.quote_expires_at,
@@ -1158,8 +1262,8 @@ async function merchantInvoiceList(request, env) {
   const context = await merchantContext(request, env, "invoices:read");
   if (context.response) return context.response;
   const result = await env.DB.prepare(
-    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
-    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at " +
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,i.created_at " +
     "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? ORDER BY i.created_at DESC LIMIT 100"
   ).bind(context.merchant.merchant_id).all();
   const readiness = integrationReadiness(env);
@@ -1174,13 +1278,102 @@ async function merchantInvoiceList(request, env) {
     settlement_mode: "manual"
   });
 }
+async function merchantBalance(request, env) {
+  const context = await merchantContext(request, env, "invoices:read");
+  if (context.response) return context.response;
+  const paidInvoices = await env.DB.prepare(
+    "SELECT i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano," +
+    "i.amount_toman,i.service_fee_toman,pq.reference_price_toman_micro,pq.locked_price_toman_micro " +
+    "FROM invoices i LEFT JOIN price_quotes pq ON pq.id=i.price_quote_id " +
+    "WHERE i.merchant_id=? AND i.status IN ('bank_confirmed','asset_acquired','credited','batched','payout_pending','completed')"
+  ).bind(context.merchant.merchant_id).all();
+  let grossGram = 0n, serviceFeeGram = 0n, spreadFeeGram = 0n, merchantCreditGram = 0n;
+  for (const invoice of paidInvoices.results || []) {
+    const net = BigInt(invoice.gram_amount_nano || 0);
+    let gross = BigInt(invoice.gross_gram_amount_nano || 0);
+    let service = BigInt(invoice.service_fee_gram_nano || 0);
+    let spread = BigInt(invoice.spread_fee_gram_nano || 0);
+    if (gross <= 0n && invoice.reference_price_toman_micro && invoice.locked_price_toman_micro) {
+      try {
+        const calculated = buildInvoiceGramBreakdown(
+          invoice.amount_toman,invoice.service_fee_toman || 0,
+          invoice.reference_price_toman_micro,invoice.locked_price_toman_micro,net
+        );
+        gross = calculated.grossGramNano;
+        service = calculated.serviceFeeGramNano;
+        spread = calculated.spreadFeeGramNano;
+      } catch {
+        gross = net; service = 0n; spread = 0n;
+      }
+    }
+    if (gross <= 0n) gross = net;
+    grossGram += gross;
+    serviceFeeGram += service;
+    spreadFeeGram += spread;
+    merchantCreditGram += net;
+  }
+  const payoutTotals = await env.DB.prepare(
+    "SELECT CAST(COALESCE(SUM(exchange_fee_gram_nano),0) AS TEXT) AS exchange_fee_gram_nano," +
+    "CAST(COALESCE(SUM(withdrawal_fee_gram_nano),0) AS TEXT) AS withdrawal_fee_gram_nano," +
+    "CAST(COALESCE(SUM(network_fee_gram_nano),0) AS TEXT) AS network_fee_gram_nano," +
+    "CAST(COALESCE(SUM(network_fee_ton_nano),0) AS TEXT) AS network_fee_ton_nano," +
+    "CAST(COALESCE(SUM(other_fee_gram_nano),0) AS TEXT) AS other_fee_gram_nano," +
+    "CAST(COALESCE(SUM(gram_amount_nano),0) AS TEXT) AS settled_gram_nano " +
+    "FROM manual_payouts WHERE merchant_id=?"
+  ).bind(context.merchant.merchant_id).first();
+  const account = await env.DB.prepare("SELECT id FROM ledger_accounts WHERE account_code=? LIMIT 1")
+    .bind("merchant_gram_available_" + context.merchant.merchant_id).first();
+  let balanceNano = "0";
+  if (account) {
+    const balance = await env.DB.prepare(
+      "SELECT CAST(COALESCE(SUM(le.amount_minor),0) AS TEXT) AS balance_nano " +
+      "FROM ledger_entries le JOIN ledger_transactions lt ON lt.id=le.ledger_transaction_id " +
+      "WHERE le.ledger_account_id=? AND le.asset_code='GRAM' AND lt.status='posted'"
+    ).bind(account.id).first();
+    balanceNano = String(balance?.balance_nano || "0");
+  }
+  const pending = await env.DB.prepare(
+    "SELECT COUNT(*) AS pending_count,CAST(COALESCE(SUM(i.gram_amount_nano),0) AS TEXT) AS pending_gram_nano " +
+    "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id " +
+    "WHERE i.merchant_id=? AND i.status='bank_confirmed' AND mp.invoice_id IS NULL"
+  ).bind(context.merchant.merchant_id).first();
+  const exchangeFee = BigInt(payoutTotals?.exchange_fee_gram_nano || 0);
+  const withdrawalFee = BigInt(payoutTotals?.withdrawal_fee_gram_nano || 0);
+  const networkFee = BigInt(payoutTotals?.network_fee_gram_nano || 0);
+  const otherFee = BigInt(payoutTotals?.other_fee_gram_nano || 0);
+  return json({
+    ok: true,
+    balance: {
+      gross_gram_nano: grossGram.toString(),
+      service_fee_gram_nano: serviceFeeGram.toString(),
+      spread_fee_gram_nano: spreadFeeGram.toString(),
+      platform_fee_gram_nano: (serviceFeeGram + spreadFeeGram).toString(),
+      merchant_credit_gram_nano: merchantCreditGram.toString(),
+      exchange_fee_gram_nano: exchangeFee.toString(),
+      withdrawal_fee_gram_nano: withdrawalFee.toString(),
+      network_fee_gram_nano: networkFee.toString(),
+      network_fee_ton_nano: String(payoutTotals?.network_fee_ton_nano || "0"),
+      other_fee_gram_nano: otherFee.toString(),
+      total_operational_fee_gram_nano: (exchangeFee + withdrawalFee + networkFee + otherFee).toString(),
+      settled_gram_nano: String(payoutTotals?.settled_gram_nano || "0"),
+      net_balance_gram_nano: balanceNano,
+      pending_settlement_count: Number(pending?.pending_count || 0),
+      pending_settlement_gram_nano: String(pending?.pending_gram_nano || "0")
+    },
+    fee_config: {
+      service_fee_ppm: Number(context.merchant.default_fee_ppm || 0),
+      spread_ppm: Number(context.merchant.default_spread_ppm || 0)
+    },
+    settlement_mode: "manual"
+  });
+}
 async function merchantInvoiceDetails(request, env, invoiceId) {
   const context = await merchantContext(request, env, "invoices:read");
   if (context.response) return context.response;
   const invoice = await env.DB.prepare(
-    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at," +
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.status,i.expires_at,i.quote_expires_at," +
     "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_final_amount_irr,i.paid_at,i.created_at,i.payout_wallet_address,i.payout_wallet_memo," +
-    "mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at " +
+    "mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano " +
     "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.id=? AND i.merchant_id=? LIMIT 1"
   ).bind(invoiceId, context.merchant.merchant_id).first();
   if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
@@ -1257,6 +1450,12 @@ async function createMerchantInvoice(request, env) {
   const lockedPriceMicro = ceilDiv(referencePriceMicro * (1000000n + BigInt(spreadPpm)), 1000000n);
   const gramNano = calculateGramNano(netAmount, lockedPriceMicro);
   if (gramNano <= 0n || gramNano > BigInt(Number.MAX_SAFE_INTEGER)) return json({ ok: false, error: "invoice_gram_amount_out_of_range" }, 400);
+  let gramBreakdown;
+  try { gramBreakdown = buildInvoiceGramBreakdown(amountBig,serviceFee,referencePriceMicro,lockedPriceMicro,gramNano); }
+  catch { return json({ ok: false, error: "invoice_gram_breakdown_invalid" }, 400); }
+  if ([gramBreakdown.grossGramNano,gramBreakdown.serviceFeeGramNano,gramBreakdown.spreadFeeGramNano].some(value => value > BigInt(Number.MAX_SAFE_INTEGER))) {
+    return json({ ok: false, error: "invoice_gram_amount_out_of_range" }, 400);
+  }
   const now = new Date();
   const quotedAt = now.toISOString();
   const quoteExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
@@ -1267,13 +1466,13 @@ async function createMerchantInvoice(request, env) {
   try {
     await env.DB.batch([
       env.DB.prepare(
-        "INSERT INTO price_quotes(id,merchant_id,amount_toman,asset_symbol,network_code,market_symbol,reference_price_toman_micro,locked_price_toman_micro,gram_amount_nano,service_fee_toman,fee_ppm,spread_ppm,price_source,quoted_at,expires_at,status) " +
-        "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,'reserved')"
-      ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
+        "INSERT INTO price_quotes(id,merchant_id,amount_toman,asset_symbol,network_code,market_symbol,reference_price_toman_micro,locked_price_toman_micro,gram_amount_nano,gross_gram_amount_nano,service_fee_gram_nano,spread_fee_gram_nano,service_fee_toman,fee_ppm,spread_ppm,price_source,quoted_at,expires_at,status) " +
+        "VALUES(?,?,?,'GRAM','TON',?,?,?,?,?,?,?,?,?,?,?,?,?,'reserved')"
+      ).bind(quoteId,context.merchant.merchant_id,amountToman,market.symbol,Number(referencePriceMicro),Number(lockedPriceMicro),Number(gramNano),Number(gramBreakdown.grossGramNano),Number(gramBreakdown.serviceFeeGramNano),Number(gramBreakdown.spreadFeeGramNano),Number(serviceFee),feePpm,spreadPpm,"bitpin_best_ask_irt",quotedAt,quoteExpiresAt),
       env.DB.prepare(
-        "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,payout_wallet_id,payout_wallet_address,payout_wallet_memo,created_at,updated_at) " +
-        "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,'created',?,?,'blupal',?,?,?,?,?,?)"
-      ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)
+        "INSERT INTO invoices(id,merchant_id,external_id,idempotency_key,price_quote_id,amount_toman,asset_symbol,network_code,gram_amount_nano,gross_gram_amount_nano,service_fee_gram_nano,spread_fee_gram_nano,service_fee_toman,status,expires_at,quote_expires_at,payment_provider,public_token,payout_wallet_id,payout_wallet_address,payout_wallet_memo,created_at,updated_at) " +
+        "VALUES(?,?,?,?,?,?,'GRAM','TON',?,?,?, ?,?,'created',?,?,'blupal',?,?,?,?,?,?)"
+      ).bind(invoiceId,context.merchant.merchant_id,externalId,idempotencyKey,quoteId,amountToman,Number(gramNano),Number(gramBreakdown.grossGramNano),Number(gramBreakdown.serviceFeeGramNano),Number(gramBreakdown.spreadFeeGramNano),Number(serviceFee),quoteExpiresAt,quoteExpiresAt,publicToken,payoutWallet.id,payoutWallet.address,payoutWallet.memo,quotedAt,quotedAt)
     ]);
   } catch (error) {
     const raced = await env.DB.prepare(
@@ -1441,6 +1640,7 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
     return { status: "under_review", paid: true, verified: false };
   }
   const quoteValid = Boolean(invoice.quote_expires_at && invoice.quote_expires_at >= now);
+  const gramBreakdown = quoteValid ? await ensureInvoiceGramBreakdown(env,invoice) : null;
   const nextStatus = quoteValid ? "bank_confirmed" : "under_review";
   const bankStatus = quoteValid ? "confirmed" : "review";
   const occurredAt = now;
@@ -1457,6 +1657,28 @@ async function reconcileBlupalInvoice(env, invoice, providerStatus) {
     env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json) VALUES(?,NULL,?,?,?,?)")
       .bind(crypto.randomUUID(),"blupal_payment_"+(quoteValid ? "confirmed" : "review"),"invoice",invoice.id,JSON.stringify({provider_transaction_id:providerStatus.transaction_id,quote_valid:quoteValid}))
   ];
+  if (quoteValid && gramBreakdown) {
+    const accounts = await ensureMerchantLedgerAccounts(env,invoice.merchant_id);
+    const gross = Number(gramBreakdown.grossGramNano);
+    const serviceFee = Number(gramBreakdown.serviceFeeGramNano);
+    const spreadFee = Number(gramBreakdown.spreadFeeGramNano);
+    const net = Number(gramBreakdown.netGramNano);
+    statements.push(...ledgerPostingStatements(env,{
+      idempotencyKey:"invoice-credit:"+invoice.id,
+      referenceType:"invoice_credit",
+      referenceId:invoice.id,
+      description:"Merchant GRAM credit after GRAM PAY service fee and spread",
+      createdAt:now,
+      guardSql:"EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed' AND blupal_transaction_id=?)",
+      guardBinds:[invoice.id,providerStatus.transaction_id],
+      entries:[
+        {accountId:accounts.merchantAvailable,amount:net},
+        {accountId:accounts.treasury,amount:-gross},
+        {accountId:accounts.serviceFeeRevenue,amount:serviceFee},
+        {accountId:accounts.spreadRevenue,amount:spreadFee}
+      ]
+    }));
+  }
   await env.DB.batch(statements);
   await queueMerchantWebhookEvent(env, invoice.merchant_id,
     quoteValid ? "invoice.payment_confirmed" : "invoice.payment_review", {
@@ -1638,12 +1860,12 @@ async function adminManualGramPayout(request, env, invoiceId) {
     return json({ ok: false, error: "invalid_ton_transaction_hash" }, 400);
   }
   const invoice = await env.DB.prepare(
-    "SELECT id,merchant_id,gram_amount_nano,status,payout_wallet_id,payout_wallet_address,payout_wallet_memo " +
+    "SELECT id,merchant_id,price_quote_id,amount_toman,service_fee_toman,gram_amount_nano,gross_gram_amount_nano,service_fee_gram_nano,spread_fee_gram_nano,status,payout_wallet_id,payout_wallet_address,payout_wallet_memo " +
     "FROM invoices WHERE id=? LIMIT 1"
   ).bind(invoiceId).first();
   if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
   if (invoice.status === "completed") {
-    const existing = await env.DB.prepare("SELECT tx_hash,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
+    const existing = await env.DB.prepare("SELECT tx_hash,gram_amount_nano,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
       .bind(invoiceId).first();
     return json({ ok: false, error: "manual_payout_already_recorded", payout: existing || null }, 409);
   }
@@ -1653,34 +1875,123 @@ async function adminManualGramPayout(request, env, invoiceId) {
   const existingHash = await env.DB.prepare("SELECT invoice_id FROM manual_payouts WHERE tx_hash=? LIMIT 1")
     .bind(txHash).first();
   if (existingHash) return json({ ok: false, error: "ton_transaction_hash_already_used" }, 409);
+
+  const parseFee = value => {
+    try { return parseGramAmountToNano(value == null || value === "" ? "0" : value); }
+    catch (error) { return null; }
+  };
+  const exchangeFee = parseFee(body?.exchange_fee_gram);
+  const withdrawalFee = parseFee(body?.withdrawal_fee_gram);
+  const networkFee = parseFee(body?.network_fee_gram);
+  const otherFee = parseFee(body?.other_fee_gram);
+  const networkFeeTon = parseFee(body?.network_fee_ton);
+  if ([exchangeFee,withdrawalFee,networkFee,otherFee,networkFeeTon].some(value => value === null)) {
+    return json({ ok: false, error: "invalid_gram_fee_amount" }, 400);
+  }
+  if (networkFeeTon > 0n && networkFee === 0n) {
+    return json({ ok: false, error: "network_fee_gram_equivalent_required" }, 400);
+  }
+  let payoutBreakdown;
+  try {
+    payoutBreakdown = buildPayoutBreakdown(invoice.gram_amount_nano,{
+      exchangeFeeGramNano:exchangeFee,
+      withdrawalFeeGramNano:withdrawalFee,
+      networkFeeGramNano:networkFee,
+      otherFeeGramNano:otherFee
+    });
+  } catch (error) {
+    const code = String(error?.message || "");
+    if (code === "payout_fees_exceed_merchant_balance") {
+      return json({ ok: false, error: code, merchant_gram_nano: invoice.gram_amount_nano }, 409);
+    }
+    return json({ ok: false, error: "invalid_payout_amount" }, 400);
+  }
+  const gramBreakdown = await ensureInvoiceGramBreakdown(env,invoice);
+  const accounts = await ensureMerchantLedgerAccounts(env,invoice.merchant_id);
+  const balanceRow = await env.DB.prepare(
+    "SELECT CAST(COALESCE(SUM(le.amount_minor),0) AS TEXT) AS balance_nano " +
+    "FROM ledger_entries le JOIN ledger_transactions lt ON lt.id=le.ledger_transaction_id " +
+    "WHERE le.ledger_account_id=? AND le.asset_code='GRAM' AND lt.status='posted'"
+  ).bind(accounts.merchantAvailable).first();
+  const ledgerBalance = BigInt(balanceRow?.balance_nano || "0");
+  if (ledgerBalance < BigInt(invoice.gram_amount_nano)) {
+    return json({ ok: false, error: "insufficient_merchant_ledger_balance", balance_gram_nano: ledgerBalance.toString() }, 409);
+  }
+
   const now = new Date().toISOString();
   const payoutId = crypto.randomUUID();
+  const netPayout = Number(payoutBreakdown.netPayoutGramNano);
+  const exchangeFeeNumber = Number(exchangeFee);
+  const withdrawalFeeNumber = Number(withdrawalFee);
+  const networkFeeNumber = Number(networkFee);
+  const otherFeeNumber = Number(otherFee);
+  const networkFeeTonNumber = Number(networkFeeTon);
+  const feeSummary = {
+    merchant_gram_before_operational_fees: Number(invoice.gram_amount_nano),
+    gross_reference_gram_nano: Number(gramBreakdown.grossGramNano),
+    service_fee_gram_nano: Number(gramBreakdown.serviceFeeGramNano),
+    spread_fee_gram_nano: Number(gramBreakdown.spreadFeeGramNano),
+    exchange_fee_gram_nano: exchangeFeeNumber,
+    withdrawal_fee_gram_nano: withdrawalFeeNumber,
+    network_fee_gram_nano: networkFeeNumber,
+    network_fee_ton_nano: networkFeeTonNumber,
+    other_fee_gram_nano: otherFeeNumber,
+    total_operational_fee_gram_nano: Number(payoutBreakdown.totalFeesGramNano),
+    net_payout_gram_nano: netPayout
+  };
   try {
     await env.DB.batch([
       env.DB.prepare(
-        "INSERT INTO manual_payouts(id,invoice_id,merchant_id,wallet_id,wallet_address,wallet_memo,gram_amount_nano,tx_hash,admin_user_id,notes,created_at) " +
-        "SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed')"
-      ).bind(payoutId,invoice.id,invoice.merchant_id,invoice.payout_wallet_id,invoice.payout_wallet_address,invoice.payout_wallet_memo,invoice.gram_amount_nano,txHash,auth.user.id,notes || null,now,invoice.id),
+        "INSERT INTO manual_payouts(id,invoice_id,merchant_id,wallet_id,wallet_address,wallet_memo,gram_amount_nano,tx_hash,admin_user_id,notes,created_at,exchange_fee_gram_nano,withdrawal_fee_gram_nano,network_fee_gram_nano,other_fee_gram_nano,network_fee_ton_nano) " +
+        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed') " +
+        "AND NOT EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)"
+      ).bind(payoutId,invoice.id,invoice.merchant_id,invoice.payout_wallet_id,invoice.payout_wallet_address,invoice.payout_wallet_memo,
+        netPayout,txHash,auth.user.id,notes || null,now,exchangeFeeNumber,withdrawalFeeNumber,networkFeeNumber,otherFeeNumber,networkFeeTonNumber,invoice.id,invoice.id),
       env.DB.prepare("UPDATE invoices SET status='completed',updated_at=? WHERE id=? AND status='bank_confirmed' AND EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)")
         .bind(now,invoice.id,invoice.id),
       env.DB.prepare(
         "INSERT INTO audit_logs(id,actor_user_id,action,resource_type,resource_id,metadata_json,created_at) " +
         "SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)"
       ).bind(crypto.randomUUID(),auth.user.id,"manual_gram_payout_confirmed","invoice",invoice.id,
-        JSON.stringify({ merchant_id: invoice.merchant_id, gram_amount_nano: invoice.gram_amount_nano, wallet_id: invoice.payout_wallet_id, tx_hash: txHash, notes: notes || null }),now,invoice.id)
+        JSON.stringify({merchant_id:invoice.merchant_id,tx_hash:txHash,...feeSummary,notes:notes || null}),now,invoice.id),
+      ...ledgerPostingStatements(env,{
+        idempotencyKey:"manual-payout:"+invoice.id,
+        referenceType:"manual_payout",
+        referenceId:invoice.id,
+        description:"Manual merchant GRAM payout net of recorded operational fees",
+        createdAt:now,
+        guardSql:"EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='completed') AND EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)",
+        guardBinds:[invoice.id,invoice.id],
+        entries:[
+          {accountId:accounts.merchantAvailable,amount:-Number(invoice.gram_amount_nano)},
+          {accountId:accounts.treasury,amount:netPayout},
+          {accountId:accounts.exchangeFeeExpense,amount:exchangeFeeNumber},
+          {accountId:accounts.withdrawalFeeExpense,amount:withdrawalFeeNumber},
+          {accountId:accounts.networkFeeExpense,amount:networkFeeNumber},
+          {accountId:accounts.otherFeeExpense,amount:otherFeeNumber}
+        ]
+      })
     ]);
   } catch (error) {
     const code = String(error?.message || "");
     if (code.includes("UNIQUE") || code.includes("unique")) return json({ ok: false, error: "manual_payout_already_recorded_or_tx_hash_used" }, 409);
     throw error;
   }
-  const saved = await env.DB.prepare("SELECT tx_hash,created_at FROM manual_payouts WHERE invoice_id=? LIMIT 1")
-    .bind(invoiceId).first();
+  const saved = await env.DB.prepare(
+    "SELECT tx_hash,gram_amount_nano,exchange_fee_gram_nano,withdrawal_fee_gram_nano,network_fee_gram_nano,network_fee_ton_nano,other_fee_gram_nano,created_at " +
+    "FROM manual_payouts WHERE invoice_id=? LIMIT 1"
+  ).bind(invoiceId).first();
   if (!saved) return json({ ok: false, error: "manual_payout_record_failed" }, 500);
   try {
     await queueMerchantWebhookEvent(env, invoice.merchant_id, "invoice.gram_sent", {
       invoice_id: invoice.id,
-      gram_amount_nano: invoice.gram_amount_nano,
+      gram_amount_nano: saved.gram_amount_nano,
+      gross_gram_amount_nano: invoice.gram_amount_nano,
+      exchange_fee_gram_nano: saved.exchange_fee_gram_nano,
+      withdrawal_fee_gram_nano: saved.withdrawal_fee_gram_nano,
+      network_fee_gram_nano: saved.network_fee_gram_nano,
+      network_fee_ton_nano: saved.network_fee_ton_nano,
+      other_fee_gram_nano: saved.other_fee_gram_nano,
       wallet_address: invoice.payout_wallet_address,
       memo: invoice.payout_wallet_memo || null,
       tx_hash: saved.tx_hash,
@@ -1690,9 +2001,14 @@ async function adminManualGramPayout(request, env, invoiceId) {
   } catch (error) {
     console.warn("GRAM_PAY_MANUAL_PAYOUT_WEBHOOK_QUEUE_FAILED", String(error?.message || "unknown").slice(0, 100));
   }
-  return json({ ok: true, payout: saved, invoice_status: "completed", transfer_mode: "manual" }, 201);
+  return json({
+    ok: true,
+    payout: saved,
+    breakdown: feeSummary,
+    invoice_status: "completed",
+    transfer_mode: "manual"
+  }, 201);
 }
-
 async function adminOverview(env) {
   const counts = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM merchants").first(),
@@ -1990,6 +2306,9 @@ async function route(request, env) {
   if (method === "GET" && path === "/api/v1/merchant/invoices") {
     return await merchantInvoiceList(request, env);
   }
+  if (method === "GET" && path === "/api/v1/merchant/balance") {
+    return await merchantBalance(request, env);
+  }
   if (method === "POST" && path === "/api/v1/merchant/invoices") {
     return await createMerchantInvoice(request, env);
   }
@@ -2066,8 +2385,8 @@ async function route(request, env) {
     const auth = await adminOnly(request, env);
     if (auth.response) return auth.response;
     const result = await env.DB.prepare(
-      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr,i.payment_provider_error," +
-      "i.payout_wallet_id,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.notes AS payout_notes,m.display_name AS merchant_name " +
+      "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr,i.payment_provider_error," +
+      "i.payout_wallet_id,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.notes AS payout_notes,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,m.display_name AS merchant_name " +
       "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id ORDER BY i.created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, invoices: result.results || [] });
