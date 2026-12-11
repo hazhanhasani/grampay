@@ -35,6 +35,9 @@ if (!APP_HTML.includes('data-integration-test="bitpin">بررسی قیمت عم�
 if (["cfgBitpinApiKey","cfgBitpinSecretKey","BITPIN_API_KEY","BITPIN_SECRET_KEY","bitpin_auth_http","HTTP 406"].some(value => APP_HTML.includes(value))) {
   throw new Error("Private Bitpin credentials or authentication diagnostics must not appear in the Mini App.");
 }
+if (!APP_HTML.includes('lang === "fa" ? " تومان" : " Toman"')) {
+  throw new Error("Toman-denominated invoice amounts must not be labelled as IRR in the English UI.");
+}
 if (!APP_HTML.includes("Bitpin فقط برای دریافت قیمت عمومی GRAM/IRT استفاده می‌شود")) {
   throw new Error("Bitpin must be described as a public market-data-only provider.");
 }

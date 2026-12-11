@@ -5,6 +5,7 @@ import { getGramMarketQuote } from "./bitpin.js";
 import { DEFAULT_TON_RPC_URL, testTonRpcConnection } from "./ton-rpc.js";
 import { createBlupalInvoice, getBlupalInvoice, blupalCredentialStatus, BlupalApiError } from "./blupal.js";
 import { isValidTelegramBotToken, classifyTonRpcFailure } from "./integration-helpers.js";
+import { parseDecimalScaled, calculateGramNano } from "./invoice-math.js";
 const SERVICE = "gram-pay-api";
 const SESSION_TTL = 7 * 24 * 60 * 60;
 const INIT_MAX_AGE = 24 * 60 * 60;
@@ -581,17 +582,6 @@ async function adminConfigureTelegram(request, env) {
   }
 }
 
-function parseDecimalScaled(value, scale, roundUp = false) {
-  const raw = String(value ?? "").trim();
-  const match = raw.match(/^(\d+)(?:\.(\d+))?$/);
-  if (!match) throw new Error("invalid_market_price");
-  const factor = 10n ** BigInt(scale);
-  const fractionRaw = match[2] || "";
-  const fraction = fractionRaw.slice(0, scale).padEnd(scale, "0");
-  const scaled = BigInt(match[1]) * factor + BigInt(fraction || "0");
-  const discarded = fractionRaw.slice(scale);
-  return roundUp && /[1-9]/.test(discarded) ? scaled + 1n : scaled;
-}
 function ceilDiv(numerator, denominator) {
   if (denominator <= 0n) throw new Error("invalid_divisor");
   return (numerator + denominator - 1n) / denominator;
@@ -1199,7 +1189,7 @@ async function createMerchantInvoice(request, env) {
   }
   let referencePriceMicro;
   try {
-    referencePriceMicro = parseDecimalScaled(market.buy_price, 5, true);
+    referencePriceMicro = parseDecimalScaled(market.buy_price, 6, true);
   } catch {
     return json({ ok: false, error: "bitpin_market_quote_invalid" }, 503);
   }
@@ -1210,7 +1200,7 @@ async function createMerchantInvoice(request, env) {
   const netAmount = amountBig - serviceFee;
   if (netAmount <= 0n) return json({ ok: false, error: "invoice_net_amount_invalid" }, 400);
   const lockedPriceMicro = ceilDiv(referencePriceMicro * (1000000n + BigInt(spreadPpm)), 1000000n);
-  const gramNano = (netAmount * 1000000000000000n) / lockedPriceMicro;
+  const gramNano = calculateGramNano(netAmount, lockedPriceMicro);
   if (gramNano <= 0n || gramNano > BigInt(Number.MAX_SAFE_INTEGER)) return json({ ok: false, error: "invoice_gram_amount_out_of_range" }, 400);
   const now = new Date();
   const quotedAt = now.toISOString();
