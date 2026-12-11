@@ -173,7 +173,7 @@ The Worker validates Telegram's HMAC signature, rejects duplicate fields and rej
 
 ## Merchant GRAM balance and manual settlement costs
 
-`GET /api/v1/merchant/balance` requires the `invoices:read` scope and returns the signed ledger balance in nano-GRAM together with gross quoted GRAM, GRAM PAY service-fee and spread equivalents, actual exchange/withdrawal/network/other fees recorded by an administrator, net GRAM sent, and confirmed invoices still awaiting manual settlement.
+`GET /api/v1/merchant/balance` requires the `invoices:read` scope and returns the signed ledger balance in nano-GRAM together with gross quoted GRAM, GRAM PAY service-fee and spread equivalents, actual exchange/withdrawal/network/fiat-collection/other fees recorded by an administrator, net GRAM sent, and confirmed invoices still awaiting manual settlement.
 
 All GRAM amounts in the response are integer nano-GRAM strings. The displayed net balance is derived from posted double-entry ledger transactions; it is not inferred from the invoice list.
 
