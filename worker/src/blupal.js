@@ -90,13 +90,35 @@ export async function createBlupalInvoice(env, amountIrr) {
   const mode = String(payload.mode || "").trim().toLowerCase();
   const invoiceIdValid = /^\d{1,20}$/.test(invoiceId);
   const amountValid = Number.isSafeInteger(amount) && amount === amountIrr;
-  const finalAmountValid = Number.isSafeInteger(finalAmount) && finalAmount >= amountIrr && finalAmount <= amountIrr + 999;
+  const finalAmountInteger = Number.isSafeInteger(finalAmount) && finalAmount >= amountIrr;
+  const documentedFinalAmountRange = finalAmountInteger && finalAmount <= amountIrr + 999;
+  let finalAmountVerifiedByStatus = false;
+  // BluPal's published API example describes a 0-999 suffix, but its live
+  // service can add a transaction fee as well. If the returned total is
+  // outside the documented suffix, independently confirm the exact total
+  // using the authenticated, read-only invoice-status endpoint before
+  // exposing it as payable.
+  if (finalAmountInteger && !documentedFinalAmountRange &&
+      invoiceIdValid && amountValid && status === "PENDING" && mode === "live") {
+    try {
+      const verified = await getBlupalInvoice(env, invoiceId);
+      finalAmountVerifiedByStatus = verified.invoice_id === invoiceId &&
+        verified.amount_irr === amount &&
+        verified.final_amount_irr === finalAmount &&
+        verified.status === status &&
+        verified.mode === mode;
+    } catch {
+      finalAmountVerifiedByStatus = false;
+    }
+  }
+  const finalAmountValid = finalAmountInteger &&
+    (documentedFinalAmountRange || finalAmountVerifiedByStatus);
   const invalidFields = [];
   if (!invoiceIdValid) invalidFields.push("invoice_id");
   if (!amountValid) invalidFields.push("amount");
   if (!Number.isSafeInteger(finalAmount)) invalidFields.push("final_amount_not_integer");
   else if (finalAmount < amountIrr) invalidFields.push("final_amount_below_amount");
-  else if (finalAmount > amountIrr + 999) invalidFields.push("final_amount_suffix_out_of_range");
+  else if (!documentedFinalAmountRange && !finalAmountVerifiedByStatus) invalidFields.push("final_amount_status_verification_failed");
   if (status !== "PENDING") invalidFields.push("status");
   if (mode !== "live") invalidFields.push("mode");
   if (invalidFields.length) {

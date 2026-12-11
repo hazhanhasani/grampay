@@ -87,11 +87,39 @@ try {
   const missingCard = await createBlupalInvoice(liveEnv, 1000000);
   assert.equal(missingCard.card_number, null);
 
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    success: true, invoice_id: 123456, amount: 1000000, final_amount: 1002000,
-    status: "PENDING", payment_link: "https://blupal.top/payment/abc",
-    card_number: "6219861012345678", mode: "live"
-  }), { status: 200, headers: { "content-type": "application/json" } });
+  let feeVerificationCalls = [];
+  globalThis.fetch = async (url, init) => {
+    feeVerificationCalls.push({ url: String(url), method: init?.method || "GET" });
+    if (String(url).endsWith("/v1/invoices/create")) {
+      return new Response(JSON.stringify({
+        success: true, invoice_id: 73240, amount: 1000000, final_amount: 1020116,
+        status: "PENDING", card_number: "6219861012345678", mode: "live"
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({
+      success: true, invoice_id: 73240, amount: 1000000, final_amount: 1020116,
+      status: "PENDING", mode: "live"
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const feeConfirmed = await createBlupalInvoice(liveEnv, 1000000);
+  assert.equal(feeConfirmed.invoice_id, "73240");
+  assert.equal(feeConfirmed.final_amount_irr, 1020116);
+  assert.equal(feeVerificationCalls.length, 2);
+  assert.ok(feeVerificationCalls[1].url.endsWith("/v1/invoices/73240"));
+  assert.equal(feeVerificationCalls[1].method, "GET");
+
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/v1/invoices/create")) {
+      return new Response(JSON.stringify({
+        success: true, invoice_id: 123456, amount: 1000000, final_amount: 1002000,
+        status: "PENDING", card_number: "6219861012345678", mode: "live"
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({
+      success: true, invoice_id: 123456, amount: 1000000, final_amount: 1002001,
+      status: "PENDING", mode: "live"
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
   await assert.rejects(async () => {
     try { await createBlupalInvoice(liveEnv, 1000000); }
     catch (error) {
@@ -102,7 +130,7 @@ try {
       assert.equal(error.responseFinalAmountIrr, null);
       assert.equal(error.responseStatus, "PENDING");
       assert.equal(error.responseMode, "live");
-      assert.match(error.code, /final_amount_suffix_out_of_range/);
+      assert.match(error.code, /final_amount_status_verification_failed/);
       throw error;
     }
   }, /blupal_invalid_invoice_create_response/);
