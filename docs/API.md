@@ -142,6 +142,31 @@ The following operations require an interactive merchant-owner/admin session and
 
 Invoice creation with an interactive session additionally requires owner, admin or finance membership. API keys with `invoices:create` are authorized by their scope.
 
+## Telegram authentication and merchant onboarding
+
+### `GET /api/v1/merchant/application`
+
+Requires an interactive Telegram Mini App session. Returns whether the current user is approved as a merchant and, when applicable, the current application record.
+
+### `POST /api/v1/merchant/application`
+
+Requires an interactive Telegram Mini App session. Request fields:
+
+| Field | Validation |
+|---|---|
+| `store_name` | Required, 2–100 characters |
+| `support_username` | Required Telegram username or `t.me`/`telegram.me` profile URL |
+| `bot_username` | Optional Telegram username or profile URL |
+| `channel_username` | Optional Telegram username or profile URL |
+| `website_url` | Optional HTTP/HTTPS URL, maximum 200 characters |
+| `referral_code` | Optional, maximum 40 characters; letters, digits, underscore and hyphen |
+| `daily_revenue_band` | One of `1_2m`, `2_5m`, `5_20m`, `20_50m`, `50_100m` |
+
+An application already pending or approved cannot be submitted again. A rejected applicant may resubmit. Approval or rejection is performed by an administrator.
+
+Telegram bot commands: `/start`, `/help`, `/status`, `/invoice`, `/wallet` and `/api`. Invoice, wallet and API commands open the corresponding Mini App workflow.
+
+
 ## 5. Idempotency and safe retries
 
 Invoice creation is merchant-scoped and idempotent. Supply a unique key for each logical order:
@@ -176,7 +201,7 @@ Successful response:
 ```json
 {
   "ok": true,
-  "service": "GRAM PAY",
+  "service": "gram-pay-api",
   "database": "connected"
 }
 ```
@@ -602,7 +627,7 @@ Supported event types:
 |---|---|---|
 | `invoice.created` | A local invoice has been created and linked to the provider result | `invoice_id`, `external_id`, `amount_toman`, `gram_amount_nano`, `status` |
 | `invoice.payment_confirmed` | BluPal payment is verified and the quote is still valid | `invoice_id`, `external_id`, `amount_toman`, `gram_amount_nano`, `status`, `paid_at` |
-| `invoice.payment_review` | Payment is received/verified but the quote is no longer valid, or the result requires review | Same fields as `invoice.payment_confirmed` |
+| `invoice.payment_review` | BluPal payment is verified but the locked GRAM quote has expired | Same fields as `invoice.payment_confirmed` |
 | `invoice.expired` | BluPal confirms invoice expiry | `invoice_id`, `external_id`, `amount_toman`, `status` |
 | `invoice.gram_sent` | An administrator records the manual TON transfer | `invoice_id`, `gram_amount_nano`, `gross_gram_amount_nano`, fee fields, `wallet_address`, `memo`, `tx_hash`, `confirmed_at`, `transfer_mode` |
 
@@ -737,6 +762,23 @@ The admin-only endpoint is:
 
 It records an already-performed transfer; it does not initiate a transfer. It requires a `bank_confirmed` invoice, a snapshotted wallet, a unique TON transaction hash and enough posted merchant ledger balance. The operator may record GRAM-equivalent exchange, withdrawal, network, fiat-collection and other fees. If `network_fee_ton` is non-zero, `network_fee_gram` must also contain the GRAM equivalent to deduct.
 
+Request body:
+
+```json
+{
+  "tx_hash": "TON_TRANSACTION_HASH",
+  "exchange_fee_gram": "0.001",
+  "withdrawal_fee_gram": "0.002",
+  "network_fee_gram": "0.0005",
+  "fiat_payment_fee_gram": "0.0002",
+  "network_fee_ton": "0.003",
+  "other_fee_gram": "0",
+  "notes": "Actual fees confirmed from the exchange and TON transfer"
+}
+```
+
+All fee amounts are decimal GRAM/TON strings with up to 9 fractional digits. GRAM-equivalent fee fields are deducted from the merchant's available GRAM. `network_fee_ton` is an additional audit value; when it is non-zero, `network_fee_gram` is also required. The endpoint returns the recorded payout, fee breakdown and `invoice_status: "completed"`. It rejects an already completed invoice, a reused transaction hash, an invoice that is not `bank_confirmed`, or fees that exceed the merchant balance.
+
 GRAM PAY service fee and spread are already reflected in the invoice quote and must not be deducted a second time during payout.
 
 ## 13. Error handling
@@ -803,6 +845,8 @@ The BluPal connection test is read-only. It checks an existing invoice when an I
 ## 15. Provider callbacks
 
 ### BluPal callback — `POST /api/v1/webhooks/blupal`
+
+`GET /api/v1/webhooks/blupal` is a read-only callback health check and reports the accepted method and server-side verification mode.
 
 This route is for BluPal, not for merchant systems. The callback body is treated as an untrusted notification. GRAM PAY validates the event shape and then fetches the invoice directly from BluPal using the server-side API key. The provider response must match Live mode, `PAID` status, original/final amounts and transaction ID before the payment can be confirmed.
 
