@@ -137,10 +137,10 @@ assert.ok(index.includes('idempotencyKey:"invoice-credit:"'), "Verified invoice 
 assert.ok(index.includes('idempotencyKey:"manual-payout:"'), "Manual payout ledger postings must be idempotent.");
 assert.ok(index.includes("buildPayoutBreakdown") && index.includes("network_fee_gram_equivalent_required"), "Manual payout must deduct validated actual GRAM-equivalent fees.");
 assert.ok(index.includes("insufficient_merchant_ledger_balance"), "Payout must be blocked if the ledger does not contain the invoice credit.");
-for (const column of ["gross_gram_amount_nano","service_fee_gram_nano","spread_fee_gram_nano","exchange_fee_gram_nano","withdrawal_fee_gram_nano","network_fee_gram_nano","network_fee_ton_nano","other_fee_gram_nano"]) {
+for (const column of ["gross_gram_amount_nano","service_fee_gram_nano","spread_fee_gram_nano","exchange_fee_gram_nano","withdrawal_fee_gram_nano","network_fee_gram_nano","fiat_payment_fee_gram_nano","network_fee_ton_nano","other_fee_gram_nano"]) {
   assert.ok(ledgerMigration.includes(column), "Missing ledger migration column: " + column);
 }
-for (const account of ["system_gram_treasury","system_gram_service_fee_revenue","system_gram_spread_revenue","system_gram_exchange_fee_expense","system_gram_withdrawal_fee_expense","system_gram_network_fee_expense","system_gram_other_fee_expense"]) {
+for (const account of ["system_gram_treasury","system_gram_service_fee_revenue","system_gram_spread_revenue","system_gram_exchange_fee_expense","system_gram_withdrawal_fee_expense","system_gram_network_fee_expense","system_gram_fiat_payment_fee_expense","system_gram_other_fee_expense"]) {
   assert.ok(ledgerMigration.includes(account), "Missing ledger account: " + account);
 }
 assert.ok(ledgerMigration.includes("0007_merchant_net_gram_ledger"));
