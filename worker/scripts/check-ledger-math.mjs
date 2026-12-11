@@ -26,10 +26,11 @@ const payout = buildPayoutBreakdown(10_000_000_000n, {
   exchangeFeeGramNano: 100_000_000n,
   withdrawalFeeGramNano: 200_000_000n,
   networkFeeGramNano: 50_000_000n,
+  fiatPaymentFeeGramNano: 10_000_000n,
   otherFeeGramNano: 25_000_000n
 });
-assert.equal(payout.totalFeesGramNano, 375_000_000n);
-assert.equal(payout.netPayoutGramNano, 9_625_000_000n);
+assert.equal(payout.totalFeesGramNano, 385_000_000n);
+assert.equal(payout.netPayoutGramNano, 9_615_000_000n);
 assert.equal(payout.availableGramNano, payout.netPayoutGramNano + payout.totalFeesGramNano);
 assert.throws(() => buildPayoutBreakdown(100n, { exchangeFeeGramNano: 100n }), /payout_fees_exceed_merchant_balance/);
 assert.throws(() => buildPayoutBreakdown(0n, {}), /invalid_payout_amount/);
