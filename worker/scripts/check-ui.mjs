@@ -175,7 +175,7 @@ if (!APP_HTML.includes('id="cfgBlupalCardHolderName"') || !APP_HTML.includes("cf
   throw new Error("Admin integration settings must expose the recipient account holder name.");
 }
 
-for (const element of ['id="merchantBalanceBreakdown"','id="balanceNetGram"','id="merchantWalletBalance"']) {
+for (const element of ['id="merchantBalanceBreakdown"','id="balanceNetGram"','id="merchantWalletBalance"','id="balanceNetworkTonFee"']) {
   if (!APP_HTML.includes(element)) throw new Error("Missing ledger balance UI element: " + element);
 }
 if (!APP_HTML.includes("/api/v1/merchant/balance") || !APP_HTML.includes("loadMerchantBalance")) {
