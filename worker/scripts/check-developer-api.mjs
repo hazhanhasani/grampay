@@ -39,8 +39,8 @@ assert.ok(index.includes('method === "GET" && path === "/api/v1"'), "The API roo
 assert.ok(index.includes('method === "GET" && path === "/api/v1/webhooks/blupal"'), "BluPal callback URL must support a read-only health check.");
 assert.ok(index.includes("const blupalLiveApiVerified = Boolean("), "Live collection must require a successful read-only Live invoice verification.");
 assert.ok(index.includes("blupalLiveApiVerified && bitpinApiBaseValid"), "Unverified BluPal credentials must not enable merchant invoices.");
-assert.ok(index.includes("storedConfig.BLUPAL_LIVE_API_VERIFIED_AT = verifiedAt"), "A successful Live invoice lookup must persist verification.");
-assert.ok(index.includes("delete next.BLUPAL_LIVE_API_VERIFIED_AT"), "Changing the BluPal API key or verification invoice must invalidate verification.");
+assert.ok(index.includes('if (status === "connected") storedConfig.BLUPAL_LIVE_API_VERIFIED_AT = checkedAt'), "A successful Live invoice lookup must persist verification.");
+assert.ok(index.includes('for(const field of ["BLUPAL_LIVE_API_VERIFIED_AT"'), "Changing the BluPal API key or verification invoice must invalidate verification and cached test status.");
 assert.ok(!index.includes('"BLUPAL_TEST_INVOICE_ID","BLUPAL_LIVE_API_VERIFIED_AT"'), "Administrators must not be able to set the verification timestamp manually.");
 assert.ok(index.includes('accepted_method: "POST"'));
 assert.ok(index.includes("async function processPendingBluPalInvoices"));

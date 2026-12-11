@@ -1,5 +1,8 @@
 import { APP_HTML } from "../src/ui.js";
 import { CHECKOUT_HTML } from "../src/checkout.js";
+import { readFile } from "node:fs/promises";
+
+const workerSource = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
 
 const inlineScripts = [...APP_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 if (inlineScripts.length !== 1) {
@@ -64,6 +67,26 @@ if (APP_HTML.includes('id="cfgTonPrivateKey"') || APP_HTML.includes('id="cfgTonP
 }
 if (!APP_HTML.includes("tgWebAppData") || !APP_HTML.includes("restoreExistingSession")) {
   throw new Error("Telegram Mini App login recovery is missing.");
+}
+if (!APP_HTML.includes('id="gateLoadingNotice"') || !APP_HTML.includes('showGate("loading")')) {
+  throw new Error("Mini App must show a neutral loading state instead of the merchant onboarding gate during authentication.");
+}
+if (!APP_HTML.includes('sessionToken=cookieSession?"cookie":cached') || !APP_HTML.includes('credentials:"same-origin"')) {
+  throw new Error("Mini App must restore its secure HttpOnly cookie session when WebView storage is unavailable.");
+}
+if (!APP_HTML.includes('application.status === "approved"') || !APP_HTML.includes('showGate("activation"')) {
+  throw new Error("Approved applications without an active membership must never be shown the new-application form.");
+}
+if (!workerSource.includes("function sessionTokenFromRequest") ||
+    !workerSource.includes("gp_session=") ||
+    !workerSource.includes("SameSite=Lax") ||
+    !workerSource.includes('/api/v1/auth/logout')) {
+  throw new Error("Secure persistent Mini App cookie session handling is incomplete.");
+}
+if (!workerSource.includes("BLUPAL_LAST_TEST_STATUS") ||
+    !APP_HTML.includes("last_test_status") ||
+    !APP_HTML.includes("endpoint_reachable_no_invoice")) {
+  throw new Error("BluPal read-only test status must persist and remain stable after page refresh.");
 }
 if (APP_HTML.includes("pendingInvoiceIdempotencyKey") || !APP_HTML.includes('"gp-invoice-idempotency:"')) {
   throw new Error("Invoice retry keys must be isolated per user and amount.");
