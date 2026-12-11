@@ -158,7 +158,7 @@ for (const documentedRoute of [
   "invoice.gram_sent",
   "X-GRAM-PAY-Signature",
   "Idempotency-Key",
-  "manual_collection",
+  "manual_settlement",
   "network_fee_ton"
 ]) {
   assert.ok(docs.includes(documentedRoute), "API reference is missing: " + documentedRoute);
