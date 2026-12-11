@@ -142,7 +142,7 @@ The following operations require an interactive merchant-owner/admin session and
 
 Invoice creation with an interactive session additionally requires owner, admin or finance membership. API keys with `invoices:create` are authorized by their scope.
 
-## Telegram authentication and merchant onboarding
+### 4.4 Telegram authentication and merchant onboarding
 
 ### `GET /api/v1/merchant/application`
 
