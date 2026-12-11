@@ -122,6 +122,15 @@ const checkoutScript = [...CHECKOUT_HTML.matchAll(/<script>([\s\S]*?)<\/script>/
 if (checkoutScript.length !== 1) throw new Error("Expected one checkout page script.");
 new Function(checkoutScript[0][1]);
 if (/blupal|بلوپال/i.test(CHECKOUT_HTML)) throw new Error("Provider branding must not appear on customer checkout.");
+for (const element of ['id="cardHolderName"','id="cardNumber"','id="exactAmount"','id="copyCard"','id="copyAmount"','id="refresh"','class="amount-card"']) {
+  if (!CHECKOUT_HTML.includes(element)) throw new Error("Premium checkout is missing required payment element: " + element);
+}
+if (!CHECKOUT_HTML.includes("data.card_holder_name") || !CHECKOUT_HTML.includes("holderMissingWarning")) {
+  throw new Error("Checkout must display the configured recipient account holder name and clearly warn when it is missing.");
+}
+if (!CHECKOUT_HTML.includes("payment_available") || !CHECKOUT_HTML.includes("final_amount_irr")) {
+  throw new Error("Checkout must continue using the verified server-provided payment amount and availability.");
+}
 const invoicePage = APP_HTML.slice(APP_HTML.indexOf('id="page-invoices"'), APP_HTML.indexOf('id="page-settlements"'));
 if (/blupal|بلوپال|payment_link/i.test(invoicePage)) throw new Error("Provider branding or hosted payment link leaked into merchant invoice UI.");
 const requiredOnboardingElements = [
@@ -162,4 +171,7 @@ if (!APP_HTML.includes("/api/v1/merchant/api-keys") || !APP_HTML.includes("/api/
 if (!APP_HTML.includes("invoiceCreateUnavailable") || !APP_HTML.includes("مجوز صدور فاکتور")) {
   throw new Error("BluPal invoice creation readiness guidance is missing.");
 }
-console.log("GRAM PAY UI syntax, page and onboarding checks passed.");
+if (!APP_HTML.includes('id="cfgBlupalCardHolderName"') || !APP_HTML.includes("cfgBlupalCardHolderName")) {
+  throw new Error("Admin integration settings must expose the recipient account holder name.");
+}
+console.log("GRAM PAY UI syntax, page, onboarding and premium checkout checks passed.");
