@@ -634,6 +634,7 @@ async function ensureMerchantLedgerAccounts(env, merchantId) {
     { key: "exchangeFeeExpense", accountCode: "system_gram_exchange_fee_expense", ownerType: "system", ownerId: "expenses", description: "Merchant exchange fee expense" },
     { key: "withdrawalFeeExpense", accountCode: "system_gram_withdrawal_fee_expense", ownerType: "system", ownerId: "expenses", description: "Merchant exchange withdrawal fee expense" },
     { key: "networkFeeExpense", accountCode: "system_gram_network_fee_expense", ownerType: "system", ownerId: "expenses", description: "Merchant TON network fee expense" },
+    { key: "fiatPaymentFeeExpense", accountCode: "system_gram_fiat_payment_fee_expense", ownerType: "system", ownerId: "expenses", description: "Merchant fiat collection or payment gateway fee expense" },
     { key: "otherFeeExpense", accountCode: "system_gram_other_fee_expense", ownerType: "system", ownerId: "expenses", description: "Other merchant settlement expenses" }
   ];
   const accounts = {};
@@ -908,6 +909,7 @@ function safeInvoiceView(row) {
     exchange_fee_gram_nano: row.exchange_fee_gram_nano || 0,
     withdrawal_fee_gram_nano: row.withdrawal_fee_gram_nano || 0,
     network_fee_gram_nano: row.network_fee_gram_nano || 0,
+    fiat_payment_fee_gram_nano: row.fiat_payment_fee_gram_nano || 0,
     network_fee_ton_nano: row.network_fee_ton_nano || 0,
     other_fee_gram_nano: row.other_fee_gram_nano || 0,
     status: row.status,
@@ -1263,7 +1265,7 @@ async function merchantInvoiceList(request, env) {
   if (context.response) return context.response;
   const result = await env.DB.prepare(
     "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
-    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,i.created_at " +
+    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.fiat_payment_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,i.created_at " +
     "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? ORDER BY i.created_at DESC LIMIT 100"
   ).bind(context.merchant.merchant_id).all();
   const readiness = integrationReadiness(env);
@@ -1316,6 +1318,7 @@ async function merchantBalance(request, env) {
     "SELECT CAST(COALESCE(SUM(exchange_fee_gram_nano),0) AS TEXT) AS exchange_fee_gram_nano," +
     "CAST(COALESCE(SUM(withdrawal_fee_gram_nano),0) AS TEXT) AS withdrawal_fee_gram_nano," +
     "CAST(COALESCE(SUM(network_fee_gram_nano),0) AS TEXT) AS network_fee_gram_nano," +
+    "CAST(COALESCE(SUM(fiat_payment_fee_gram_nano),0) AS TEXT) AS fiat_payment_fee_gram_nano," +
     "CAST(COALESCE(SUM(network_fee_ton_nano),0) AS TEXT) AS network_fee_ton_nano," +
     "CAST(COALESCE(SUM(other_fee_gram_nano),0) AS TEXT) AS other_fee_gram_nano," +
     "CAST(COALESCE(SUM(gram_amount_nano),0) AS TEXT) AS settled_gram_nano " +
@@ -1340,6 +1343,7 @@ async function merchantBalance(request, env) {
   const exchangeFee = BigInt(payoutTotals?.exchange_fee_gram_nano || 0);
   const withdrawalFee = BigInt(payoutTotals?.withdrawal_fee_gram_nano || 0);
   const networkFee = BigInt(payoutTotals?.network_fee_gram_nano || 0);
+  const fiatPaymentFee = BigInt(payoutTotals?.fiat_payment_fee_gram_nano || 0);
   const otherFee = BigInt(payoutTotals?.other_fee_gram_nano || 0);
   return json({
     ok: true,
@@ -1352,9 +1356,10 @@ async function merchantBalance(request, env) {
       exchange_fee_gram_nano: exchangeFee.toString(),
       withdrawal_fee_gram_nano: withdrawalFee.toString(),
       network_fee_gram_nano: networkFee.toString(),
+      fiat_payment_fee_gram_nano: fiatPaymentFee.toString(),
       network_fee_ton_nano: String(payoutTotals?.network_fee_ton_nano || "0"),
       other_fee_gram_nano: otherFee.toString(),
-      total_operational_fee_gram_nano: (exchangeFee + withdrawalFee + networkFee + otherFee).toString(),
+      total_operational_fee_gram_nano: (exchangeFee + withdrawalFee + networkFee + fiatPaymentFee + otherFee).toString(),
       settled_gram_nano: String(payoutTotals?.settled_gram_nano || "0"),
       net_balance_gram_nano: balanceNano,
       pending_settlement_count: Number(pending?.pending_count || 0),
@@ -1373,7 +1378,7 @@ async function merchantInvoiceDetails(request, env, invoiceId) {
   const invoice = await env.DB.prepare(
     "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.status,i.expires_at,i.quote_expires_at," +
     "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_final_amount_irr,i.paid_at,i.created_at,i.payout_wallet_address,i.payout_wallet_memo," +
-    "mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano " +
+    "mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.fiat_payment_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano " +
     "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.id=? AND i.merchant_id=? LIMIT 1"
   ).bind(invoiceId, context.merchant.merchant_id).first();
   if (!invoice) return json({ ok: false, error: "invoice_not_found" }, 404);
@@ -1404,8 +1409,8 @@ async function createMerchantInvoice(request, env) {
     return json({ ok: false, error: "invoice_amount_out_of_range", min_toman: minAmount, max_toman: maxAmount }, 400);
   }
   const existing = await env.DB.prepare(
-    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
-    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at,i.payment_provider_error " +
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+    "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.fiat_payment_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,i.created_at,i.payment_provider_error " +
     "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? AND i.idempotency_key=? LIMIT 1"
   ).bind(context.merchant.merchant_id, idempotencyKey).first();
   if (existing) {
@@ -1476,8 +1481,8 @@ async function createMerchantInvoice(request, env) {
     ]);
   } catch (error) {
     const raced = await env.DB.prepare(
-      "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
-      "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at,i.payment_provider_error " +
+      "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.status,i.expires_at,i.quote_expires_at,i.payment_provider," +
+      "i.public_token,i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.fiat_payment_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,i.created_at,i.payment_provider_error " +
       "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.merchant_id=? AND i.idempotency_key=? LIMIT 1"
     ).bind(context.merchant.merchant_id,idempotencyKey).first();
     if (raced) {
@@ -1544,8 +1549,8 @@ async function createMerchantInvoice(request, env) {
     "UPDATE invoices SET status=?,blupal_invoice_id=?,blupal_payment_link=NULL,blupal_card_number=?,blupal_amount_irr=?,blupal_final_amount_irr=?,blupal_mode=?,blupal_status='PENDING',payment_provider_error=?,blupal_last_checked_at=?,updated_at=? WHERE id=? AND status='created'"
   ).bind(directPaymentReady ? "waiting_for_bank" : "under_review",providerInvoice.invoice_id,providerInvoice.card_number,providerInvoice.amount_irr,providerInvoice.final_amount_irr,providerInvoice.mode,directPaymentReady ? null : "payment_card_details_unavailable",createdAt,createdAt,invoiceId).run();
   const row = await env.DB.prepare(
-    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.status,i.expires_at,i.quote_expires_at,i.public_token," +
-    "i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,i.created_at " +
+    "SELECT i.id,i.external_id,i.amount_toman,i.service_fee_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.status,i.expires_at,i.quote_expires_at,i.public_token," +
+    "i.blupal_invoice_id,i.blupal_card_number,i.blupal_amount_irr,i.blupal_final_amount_irr,i.blupal_status,i.paid_at,i.blupal_confirmed_at,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.fiat_payment_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,i.created_at " +
     "FROM invoices i LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id WHERE i.id=? LIMIT 1"
   ).bind(invoiceId).first();
   await env.DB.prepare(
@@ -1883,9 +1888,10 @@ async function adminManualGramPayout(request, env, invoiceId) {
   const exchangeFee = parseFee(body?.exchange_fee_gram);
   const withdrawalFee = parseFee(body?.withdrawal_fee_gram);
   const networkFee = parseFee(body?.network_fee_gram);
+  const fiatPaymentFee = parseFee(body?.fiat_payment_fee_gram);
   const otherFee = parseFee(body?.other_fee_gram);
   const networkFeeTon = parseFee(body?.network_fee_ton);
-  if ([exchangeFee,withdrawalFee,networkFee,otherFee,networkFeeTon].some(value => value === null)) {
+  if ([exchangeFee,withdrawalFee,networkFee,fiatPaymentFee,otherFee,networkFeeTon].some(value => value === null)) {
     return json({ ok: false, error: "invalid_gram_fee_amount" }, 400);
   }
   if (networkFeeTon > 0n && networkFee === 0n) {
@@ -1897,6 +1903,7 @@ async function adminManualGramPayout(request, env, invoiceId) {
       exchangeFeeGramNano:exchangeFee,
       withdrawalFeeGramNano:withdrawalFee,
       networkFeeGramNano:networkFee,
+      fiatPaymentFeeGramNano:fiatPaymentFee,
       otherFeeGramNano:otherFee
     });
   } catch (error) {
@@ -1924,6 +1931,7 @@ async function adminManualGramPayout(request, env, invoiceId) {
   const exchangeFeeNumber = Number(exchangeFee);
   const withdrawalFeeNumber = Number(withdrawalFee);
   const networkFeeNumber = Number(networkFee);
+  const fiatPaymentFeeNumber = Number(fiatPaymentFee);
   const otherFeeNumber = Number(otherFee);
   const networkFeeTonNumber = Number(networkFeeTon);
   const feeSummary = {
@@ -1934,6 +1942,7 @@ async function adminManualGramPayout(request, env, invoiceId) {
     exchange_fee_gram_nano: exchangeFeeNumber,
     withdrawal_fee_gram_nano: withdrawalFeeNumber,
     network_fee_gram_nano: networkFeeNumber,
+    fiat_payment_fee_gram_nano: fiatPaymentFeeNumber,
     network_fee_ton_nano: networkFeeTonNumber,
     other_fee_gram_nano: otherFeeNumber,
     total_operational_fee_gram_nano: Number(payoutBreakdown.totalFeesGramNano),
@@ -1942,11 +1951,11 @@ async function adminManualGramPayout(request, env, invoiceId) {
   try {
     await env.DB.batch([
       env.DB.prepare(
-        "INSERT INTO manual_payouts(id,invoice_id,merchant_id,wallet_id,wallet_address,wallet_memo,gram_amount_nano,tx_hash,admin_user_id,notes,created_at,exchange_fee_gram_nano,withdrawal_fee_gram_nano,network_fee_gram_nano,other_fee_gram_nano,network_fee_ton_nano) " +
-        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed') " +
+        "INSERT INTO manual_payouts(id,invoice_id,merchant_id,wallet_id,wallet_address,wallet_memo,gram_amount_nano,tx_hash,admin_user_id,notes,created_at,exchange_fee_gram_nano,withdrawal_fee_gram_nano,network_fee_gram_nano,fiat_payment_fee_gram_nano,other_fee_gram_nano,network_fee_ton_nano) " +
+        "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND status='bank_confirmed') " +
         "AND NOT EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)"
       ).bind(payoutId,invoice.id,invoice.merchant_id,invoice.payout_wallet_id,invoice.payout_wallet_address,invoice.payout_wallet_memo,
-        netPayout,txHash,auth.user.id,notes || null,now,exchangeFeeNumber,withdrawalFeeNumber,networkFeeNumber,otherFeeNumber,networkFeeTonNumber,invoice.id,invoice.id),
+        netPayout,txHash,auth.user.id,notes || null,now,exchangeFeeNumber,withdrawalFeeNumber,networkFeeNumber,fiatPaymentFeeNumber,otherFeeNumber,networkFeeTonNumber,invoice.id,invoice.id),
       env.DB.prepare("UPDATE invoices SET status='completed',updated_at=? WHERE id=? AND status='bank_confirmed' AND EXISTS (SELECT 1 FROM manual_payouts WHERE invoice_id=?)")
         .bind(now,invoice.id,invoice.id),
       env.DB.prepare(
@@ -1968,6 +1977,7 @@ async function adminManualGramPayout(request, env, invoiceId) {
           {accountId:accounts.exchangeFeeExpense,amount:exchangeFeeNumber},
           {accountId:accounts.withdrawalFeeExpense,amount:withdrawalFeeNumber},
           {accountId:accounts.networkFeeExpense,amount:networkFeeNumber},
+          {accountId:accounts.fiatPaymentFeeExpense,amount:fiatPaymentFeeNumber},
           {accountId:accounts.otherFeeExpense,amount:otherFeeNumber}
         ]
       })
@@ -1978,7 +1988,7 @@ async function adminManualGramPayout(request, env, invoiceId) {
     throw error;
   }
   const saved = await env.DB.prepare(
-    "SELECT tx_hash,gram_amount_nano,exchange_fee_gram_nano,withdrawal_fee_gram_nano,network_fee_gram_nano,network_fee_ton_nano,other_fee_gram_nano,created_at " +
+    "SELECT tx_hash,gram_amount_nano,exchange_fee_gram_nano,withdrawal_fee_gram_nano,network_fee_gram_nano,fiat_payment_fee_gram_nano,network_fee_ton_nano,other_fee_gram_nano,created_at " +
     "FROM manual_payouts WHERE invoice_id=? LIMIT 1"
   ).bind(invoiceId).first();
   if (!saved) return json({ ok: false, error: "manual_payout_record_failed" }, 500);
@@ -1990,6 +2000,7 @@ async function adminManualGramPayout(request, env, invoiceId) {
       exchange_fee_gram_nano: saved.exchange_fee_gram_nano,
       withdrawal_fee_gram_nano: saved.withdrawal_fee_gram_nano,
       network_fee_gram_nano: saved.network_fee_gram_nano,
+      fiat_payment_fee_gram_nano: saved.fiat_payment_fee_gram_nano,
       network_fee_ton_nano: saved.network_fee_ton_nano,
       other_fee_gram_nano: saved.other_fee_gram_nano,
       wallet_address: invoice.payout_wallet_address,
@@ -2386,7 +2397,7 @@ async function route(request, env) {
     if (auth.response) return auth.response;
     const result = await env.DB.prepare(
       "SELECT i.id,i.external_id,i.amount_toman,i.asset_symbol,i.network_code,i.gram_amount_nano,i.gross_gram_amount_nano,i.service_fee_gram_nano,i.spread_fee_gram_nano,i.service_fee_toman,i.status,i.expires_at,i.paid_at,i.created_at,i.payment_provider,i.blupal_invoice_id,i.blupal_status,i.blupal_final_amount_irr,i.payment_provider_error," +
-      "i.payout_wallet_id,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.notes AS payout_notes,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,m.display_name AS merchant_name " +
+      "i.payout_wallet_id,i.payout_wallet_address,i.payout_wallet_memo,mp.tx_hash AS payout_tx_hash,mp.created_at AS payout_confirmed_at,mp.notes AS payout_notes,mp.gram_amount_nano AS payout_gram_amount_nano,mp.exchange_fee_gram_nano,mp.withdrawal_fee_gram_nano,mp.network_fee_gram_nano,mp.fiat_payment_fee_gram_nano,mp.network_fee_ton_nano,mp.other_fee_gram_nano,m.display_name AS merchant_name " +
       "FROM invoices i JOIN merchants m ON m.id=i.merchant_id LEFT JOIN manual_payouts mp ON mp.invoice_id=i.id ORDER BY i.created_at DESC LIMIT 100"
     ).all();
     return json({ ok: true, invoices: result.results || [] });
