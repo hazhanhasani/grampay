@@ -11,6 +11,7 @@ const ledgerMath = await readFile(new URL("../src/ledger-math.js", import.meta.u
 const checkout = await readFile(new URL("../src/checkout.js", import.meta.url), "utf8");
 const wrangler = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
 const docs = await readFile(new URL("../../docs/API.md", import.meta.url), "utf8");
+const openapi = await readFile(new URL("../../docs/openapi.yaml", import.meta.url), "utf8");
 
 for (const route of [
   'path === "/api/v1/merchant/api-keys"',
@@ -148,4 +149,31 @@ assert.ok(ledgerMath.includes("parseGramAmountToNano") && ledgerMath.includes("b
 assert.ok(docs.includes("/api/v1/merchant/balance") && docs.includes("network_fee_gram"));
 assert.ok(APP_HTML.includes('id="merchantBalanceBreakdown"') && APP_HTML.includes("/api/v1/merchant/balance"));
 assert.ok(APP_HTML.includes("payoutNetworkEquivalentRequired") && APP_HTML.includes("data-payout-preview"));
+for (const documentedRoute of [
+  "/api/v1/public/market/gram",
+  "/api/v1/merchant/wallets",
+  "/api/v1/merchant/invoices",
+  "/api/v1/merchant/balance",
+  "/api/v1/merchant/webhooks",
+  "invoice.gram_sent",
+  "X-GRAM-PAY-Signature",
+  "Idempotency-Key",
+  "manual_collection",
+  "network_fee_ton"
+]) {
+  assert.ok(docs.includes(documentedRoute), "API reference is missing: " + documentedRoute);
+}
+for (const specItem of [
+  "openapi: 3.1.0",
+  "/api/v1/merchant/invoices:",
+  "/api/v1/merchant/balance:",
+  "/api/v1/merchant/wallets:",
+  "/api/v1/merchant/webhooks:",
+  "ApiKeyBearer:",
+  "MerchantSessionCookie:",
+  "WebhookCreateRequest:",
+  "BalanceResponse:"
+]) {
+  assert.ok(openapi.includes(specItem), "OpenAPI contract is missing: " + specItem);
+}
 console.log("GRAM PAY merchant API, webhook, Telegram and market-only checks passed.");
