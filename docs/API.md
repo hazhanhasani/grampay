@@ -185,6 +185,7 @@ The admin manual payout endpoint accepts decimal GRAM values with up to 9 fracti
   "exchange_fee_gram": "0.001",
   "withdrawal_fee_gram": "0.002",
   "network_fee_gram": "0.0005",
+  "fiat_payment_fee_gram": "0.0002",
   "network_fee_ton": "0.003",
   "other_fee_gram": "0",
   "notes": "Actual fees confirmed from the exchange and TON transfer"
@@ -193,6 +194,7 @@ The admin manual payout endpoint accepts decimal GRAM values with up to 9 fracti
 
 - The operator must enter the GRAM-equivalent amount of each fee that is deducted from the merchant's GRAM balance.
 - `network_fee_ton` is an additional audit value in TON. If it is non-zero, `network_fee_gram` must also contain the GRAM equivalent to deduct.
+- `fiat_payment_fee_gram` records any actual BluPal/bank collection cost charged to the merchant, expressed as a GRAM equivalent. Leave it at zero when the fee is borne by the customer or no merchant-side fee applies.
 - The amount recorded as `manual_payouts.gram_amount_nano` and sent to the merchant wallet is the invoice's merchant amount after GRAM PAY service fee/spread and after the entered operational fees.
 - GRAM PAY service fee and spread are already reflected in the invoice quote and are not deducted a second time during payout.
 - Bitpin remains public market-data-only. The Worker does not place Bitpin orders or initiate TON transfers.
