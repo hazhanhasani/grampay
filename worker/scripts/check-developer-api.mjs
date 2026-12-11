@@ -96,6 +96,8 @@ assert.ok(checkout.includes("manual transfer by the operator"));
 assert.ok(checkout.includes("gram_delivery_status"));
 
 
+assert.ok(index.includes('parseDecimalScaled(market.buy_price, 6, true)'), "Bitpin IRT prices must be scaled as micro-Toman.");
+assert.ok(index.includes("calculateGramNano(netAmount, lockedPriceMicro)"), "Invoice GRAM amounts must use the tested integer conversion helper.");
 assert.ok(index.includes("can_create_invoices"));
 assert.ok(index.includes("blupal_invoice_creation_not_ready"));
 assert.ok(!index.includes("testBitpinPrivateConnection"));
