@@ -42,11 +42,12 @@ export function buildPayoutBreakdown(availableGramNano, fees = {}) {
   const exchange = BigInt(fees.exchangeFeeGramNano || 0);
   const withdrawal = BigInt(fees.withdrawalFeeGramNano || 0);
   const network = BigInt(fees.networkFeeGramNano || 0);
+  const fiatPayment = BigInt(fees.fiatPaymentFeeGramNano || 0);
   const other = BigInt(fees.otherFeeGramNano || 0);
-  if (available <= 0n || [exchange, withdrawal, network, other].some(value => value < 0n)) {
+  if (available <= 0n || [exchange, withdrawal, network, fiatPayment, other].some(value => value < 0n)) {
     throw new Error("invalid_payout_amount");
   }
-  const totalFees = exchange + withdrawal + network + other;
+  const totalFees = exchange + withdrawal + network + fiatPayment + other;
   const netPayout = available - totalFees;
   if (netPayout <= 0n) throw new Error("payout_fees_exceed_merchant_balance");
   return {
@@ -54,6 +55,7 @@ export function buildPayoutBreakdown(availableGramNano, fees = {}) {
     exchangeFeeGramNano: exchange,
     withdrawalFeeGramNano: withdrawal,
     networkFeeGramNano: network,
+    fiatPaymentFeeGramNano: fiatPayment,
     otherFeeGramNano: other,
     totalFeesGramNano: totalFees,
     netPayoutGramNano: netPayout
