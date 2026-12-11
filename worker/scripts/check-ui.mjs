@@ -181,6 +181,9 @@ for (const element of ['id="merchantBalanceBreakdown"','id="balanceNetGram"','id
 if (!APP_HTML.includes("/api/v1/merchant/balance") || !APP_HTML.includes("loadMerchantBalance")) {
   throw new Error("Merchant dashboard must load its ledger-backed balance.");
 }
+if (!APP_HTML.includes("balanceFiatPaymentFeeGram") || !APP_HTML.includes("payoutFiatFee")) {
+  throw new Error("Fiat gateway costs must be visible and editable in GRAM-equivalent form.");
+}
 if (!APP_HTML.includes("payoutNetworkEquivalentRequired") || !APP_HTML.includes("payoutNetPreview")) {
   throw new Error("Manual payout UI must validate TON fee equivalents and preview the net transfer amount.");
 }
